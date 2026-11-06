@@ -25,6 +25,7 @@ from ..retrieval.adaptive import GRAPH_REASONS, AdaptiveRetriever
 from ..retrieval.conversation_plan import ConversationPlan, overview_evidence, plan_conversation_retrieval
 from ..retrieval.followup import MODES as FOLLOWUP_MODES, REWRITE_TIMEOUT_S, Followup, fused, plan_followup
 from ..retrieval.listwise import ListwiseReranker
+from ..retrieval.person_turns import PersonTurns, add_person_turns
 from ..providers.llm import ChatModel
 from ..retrieval.overview import OverviewResult
 from ..core.models import Fact, RecallItem, RecallResult
@@ -221,6 +222,10 @@ class ContextReceipt(TypedDict):
     #: With follow-up queries on: what the latest message was searched
     #: with beside itself, carried from which message, or why nothing was.
     followup: NotRequired[dict[str, object]]
+    #: With person turns on: what the search over the person's own turns
+    #: asked for, found and added, or why it did not run, and how many of
+    #: the turns it found the context showed.
+    person_turns: NotRequired[dict[str, object]]
     #: "skipped" on a search turn whose engine reranks listwise with a model:
     #: the turn kept fused order rather than wait seconds per model call.
     listwise_rerank: NotRequired[str]
@@ -257,6 +262,12 @@ class MemoryContext:
     fused by rank with the message and inside the same scope; see
     ``retrieval.followup``. Adaptive retrieval plans its own queries, so the
     two are not combined.
+    ``person_turns`` (0..20, default off) also searches the person's own
+    turns -- records whose ``role`` is ``user`` -- and interleaves up to that
+    many with the ordinary ranking before packing, so a short statement of a
+    fact is not crowded out by long replies about it; see
+    ``retrieval.person_turns``. It applies to ordinary search only, and, like
+    follow-up queries, not with adaptive retrieval.
     An engine reranker that is a ``ListwiseReranker`` is not run for a turn:
     its model calls take seconds each, past any turn's budget, so the turn
     keeps fused order and the receipt's ``listwise_rerank`` says so.
@@ -278,7 +289,7 @@ class MemoryContext:
                  followup_queries: str = "off", followup_model: ChatModel | None = None,
                  followup_timeout: float = REWRITE_TIMEOUT_S, profile_buckets: "BucketBounds | None" = None,
                  standing_directives: bool = False, directive_limit: int = MAX_BLOCK_LIMIT,
-                 max_directive_bytes: int = DEFAULT_BLOCK_BYTES) -> None:
+                 max_directive_bytes: int = DEFAULT_BLOCK_BYTES, person_turns: int = 0) -> None:
         check_space(space)
         if type(standing_directives) is not bool:
             raise ValueError("standing_directives must be a boolean")
@@ -288,6 +299,11 @@ class MemoryContext:
             raise ValueError(f"max_directive_bytes must be an integer from {MIN_BLOCK_BYTES} to {MAX_BLOCK_BYTES}")
         self._standing_directives = standing_directives
         self._directive_limit, self._max_directive_bytes = directive_limit, max_directive_bytes
+        if type(person_turns) is not int or not 0 <= person_turns <= 20:
+            raise ValueError("person_turns must be an integer from 0 to 20")
+        if adaptive_retriever is not None and person_turns:
+            raise ValueError("adaptive retrieval plans its own queries; person_turns must be 0 with it")
+        self._person_turns = person_turns
         if followup_queries not in FOLLOWUP_MODES:
             raise ValueError(f"followup_queries must be one of {', '.join(FOLLOWUP_MODES)}")
         if (followup_queries == "rewrite") != (followup_model is not None):
@@ -576,6 +592,7 @@ class MemoryContext:
             logger.info("recall.routed", extra={"event": "recall.routed",
                         "session_id": self._session_id, "stage": plan.mode})
             recalled_facts: list[Fact] = []
+            person_found: set[int] = set()
             adaptive_selected_ids: set[str] | None = None
             adaptive_groups: tuple[tuple[str, ...], ...] = ()
             adaptive_provenance: dict[str, tuple[str, ...]] = {}
@@ -594,6 +611,9 @@ class MemoryContext:
                     items = overview_evidence(overview.items, limit=len(overview.items))
                     candidate_count = len(overview.items)
                     low_confidence, event_id, degraded = None, None, []
+                    if self._person_turns:
+                        receipt["person_turns"] = PersonTurns(self._person_turns, skipped=(
+                            "an overview reads the records in time order and ranks nothing")).record()
                     receipt.update({"records_considered": overview.considered,
                                     "has_more": overview.has_more, "next_before": overview.next_before})
                     coverage = _overview_coverage(overview.considered, overview.has_more)
@@ -609,6 +629,19 @@ class MemoryContext:
                             result, facts_dropped = fused(result, second, limit=min(20, self._limit * 4))
                             followup = replace(followup, facts_dropped=facts_dropped)
                             receipt["followup"] = followup.record()  # again: fusion's cut is known only now
+                        if self._person_turns:
+                            scope = self._scope.kwargs()
+
+                            async def theirs(where: Mapping[str, str] | None, count: int) -> RecallResult:
+                                return await self._memory.recall(
+                                    self._space, plan.query, rerank=rerank, limit=count, where=dict(where or {}),
+                                    kind=scope["kind"], source_prefix=scope["source_prefix"],
+                                    since=scope["since"], until=scope["until"])
+
+                            result, person = await add_person_turns(result, theirs, person_turns=self._person_turns,
+                                                                    where=scope["where"])
+                            person_found = set(person.found_chunk_ids)
+                            receipt["person_turns"] = person.record()
                     else:
                         adaptive = await self._adaptive_retriever.retrieve(self._space, plan.query,
                             scope=self._scope, exclude_session_id=self._session_id,
@@ -904,6 +937,8 @@ class MemoryContext:
                     block = _source_block(sources, coverage, claims, relations, paths)
                 receipt["reading_order"] = self._reading_order
                 references = [dict(episode_id=item.episode_id, chunk_id=item.chunk_id) for item in selected_items]
+                if "person_turns" in receipt:
+                    receipt["person_turns"]["shown"] = sum(1 for item in selected_items if item.chunk_id in person_found)
                 receipt["same_session_items"] = sum(
                     1 for item in selected_items
                     if item.metadata.get("session_id") == self._session_id or item.source == self._session_id)
@@ -918,7 +953,8 @@ class MemoryContext:
             receipt.update({"status": "prepared" if block else "empty", "recall_event_id": event_id,
                            "references": references, "context_sha256": hashlib.sha256(block.encode()).hexdigest() if block else None,
                            "context_bytes": len(block.encode()), "omitted_count": candidate_count - len(references),
-                           "degraded": sorted({lane if lane in {"vectors", "text"} else "unknown" for lane in lanes}),
+                           "degraded": sorted({lane if lane in {"vectors", "text", "person_turns"} else "unknown"
+                                               for lane in lanes}),
                            "low_confidence": low_confidence, "claim_count": len(claims), "relation_count": len(relations)})
             receipt["path_count"] = len(paths)
             receipt["path_omitted_count"] = len(candidates) - len(paths)
