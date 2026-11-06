@@ -23,8 +23,10 @@ the person's turns, and a search over the person's turns alone loses it.
 
 Which turns are the person's is read from a metadata field -- ``role``,
 with the value ``user``, which conversation records carry -- and either
-can be named. Records without it are never found by the second search, so
-a store of documents gets the ordinary ranking with nothing added. A scope
+can be named. Recorders differ in the value: LangChain's message type for
+the person is ``human``. Records without it are never found by the second
+search, so a store of documents gets the ordinary ranking with nothing
+added, and the result says which field and value matched nothing. A scope
 that already names the field is searched once, since the second search
 would repeat or contradict it. A second search that fails leaves the
 ordinary ranking whole, and the result says it failed.
@@ -64,10 +66,15 @@ class PersonTurns:
     #: The person's passages it found, ranked or not, so a caller that
     #: packs the result can say how many of them it showed.
     found_chunk_ids: tuple[int, ...] = ()
+    #: When the search ran and returned nothing: the field and value it
+    #: searched for, since a store whose records name the person otherwise
+    #: gets nothing added and nothing else says so.
+    none_matched: Optional[str] = None
 
     def record(self) -> dict[str, object]:
         return {"asked": self.asked, "found": self.found, "added": self.added,
-                "already_ranked": self.found - self.added, "skipped": self.skipped}
+                "already_ranked": self.found - self.added, "skipped": self.skipped,
+                "none_matched": self.none_matched}
 
 
 def _count(name: str, value: object, low: int, high: int) -> int:
@@ -124,8 +131,10 @@ async def add_person_turns(ordinary: RecallResult, search: Search, *, person_tur
     found = theirs.items[:person_turns]
     merged, added = _interleaved(ordinary.items, found)
     degraded = sorted({*ordinary.degraded, *theirs.degraded})
+    none_matched = None if found else f"no record in scope was found with {role_field}={person}"
     return (ordinary.model_copy(update={"items": merged, "degraded": degraded}),
-            PersonTurns(person_turns, len(found), added, found_chunk_ids=tuple(item.chunk_id for item in found)))
+            PersonTurns(person_turns, len(found), added, found_chunk_ids=tuple(item.chunk_id for item in found),
+                        none_matched=none_matched))
 
 
 async def with_person_turns(search: Search, *, limit: int, person_turns: int,

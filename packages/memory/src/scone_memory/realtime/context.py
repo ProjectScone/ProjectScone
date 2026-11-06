@@ -25,7 +25,7 @@ from ..retrieval.adaptive import GRAPH_REASONS, AdaptiveRetriever
 from ..retrieval.conversation_plan import ConversationPlan, overview_evidence, plan_conversation_retrieval
 from ..retrieval.followup import MODES as FOLLOWUP_MODES, REWRITE_TIMEOUT_S, Followup, fused, plan_followup
 from ..retrieval.listwise import ListwiseReranker
-from ..retrieval.person_turns import PersonTurns, add_person_turns
+from ..retrieval.person_turns import PERSON, PersonTurns, add_person_turns
 from ..providers.llm import ChatModel
 from ..retrieval.overview import OverviewResult
 from ..core.models import Fact, RecallItem, RecallResult
@@ -223,8 +223,9 @@ class ContextReceipt(TypedDict):
     #: with beside itself, carried from which message, or why nothing was.
     followup: NotRequired[dict[str, object]]
     #: With person turns on: what the search over the person's own turns
-    #: asked for, found and added, or why it did not run, and how many of
-    #: the turns it found the context showed.
+    #: asked for, found and added, or why it did not run, which role value
+    #: matched nothing when it found none, and how many of the turns it
+    #: found the context showed.
     person_turns: NotRequired[dict[str, object]]
     #: "skipped" on a search turn whose engine reranks listwise with a model:
     #: the turn kept fused order rather than wait seconds per model call.
@@ -263,7 +264,8 @@ class MemoryContext:
     ``retrieval.followup``. Adaptive retrieval plans its own queries, so the
     two are not combined.
     ``person_turns`` (0..20, default off) also searches the person's own
-    turns -- records whose ``role`` is ``user`` -- and interleaves up to that
+    turns -- records whose ``role`` is ``person_role``, ``user`` unless named
+    (LangChain's adapter writes ``human``) -- and interleaves up to that
     many with the ordinary ranking before packing, so a short statement of a
     fact is not crowded out by long replies about it; see
     ``retrieval.person_turns``. It applies to ordinary search only, and, like
@@ -289,7 +291,8 @@ class MemoryContext:
                  followup_queries: str = "off", followup_model: ChatModel | None = None,
                  followup_timeout: float = REWRITE_TIMEOUT_S, profile_buckets: "BucketBounds | None" = None,
                  standing_directives: bool = False, directive_limit: int = MAX_BLOCK_LIMIT,
-                 max_directive_bytes: int = DEFAULT_BLOCK_BYTES, person_turns: int = 0) -> None:
+                 max_directive_bytes: int = DEFAULT_BLOCK_BYTES, person_turns: int = 0,
+                 person_role: str = PERSON) -> None:
         check_space(space)
         if type(standing_directives) is not bool:
             raise ValueError("standing_directives must be a boolean")
@@ -303,7 +306,9 @@ class MemoryContext:
             raise ValueError("person_turns must be an integer from 0 to 20")
         if adaptive_retriever is not None and person_turns:
             raise ValueError("adaptive retrieval plans its own queries; person_turns must be 0 with it")
-        self._person_turns = person_turns
+        if not isinstance(person_role, str) or not person_role.strip():
+            raise ValueError("person_role must name the role value of the person's turns")
+        self._person_turns, self._person_role = person_turns, person_role
         if followup_queries not in FOLLOWUP_MODES:
             raise ValueError(f"followup_queries must be one of {', '.join(FOLLOWUP_MODES)}")
         if (followup_queries == "rewrite") != (followup_model is not None):
@@ -639,7 +644,7 @@ class MemoryContext:
                                     since=scope["since"], until=scope["until"])
 
                             result, person = await add_person_turns(result, theirs, person_turns=self._person_turns,
-                                                                    where=scope["where"])
+                                                                    where=scope["where"], person=self._person_role)
                             person_found = set(person.found_chunk_ids)
                             receipt["person_turns"] = person.record()
                     else:

@@ -82,7 +82,8 @@ async def test_the_ordinary_search_misses_the_persons_statement_and_their_turns_
     found, trace = await with_person_turns(search_on(engine), limit=3, person_turns=2)
     assert "2" in sources(found)
     assert sources(found)[:1] == sources(ordinary)[:1]
-    assert trace.record() == {"asked": 2, "found": 2, "added": 2, "already_ranked": 0, "skipped": None}
+    assert trace.record() == {"asked": 2, "found": 2, "added": 2, "already_ranked": 0, "skipped": None,
+                              "none_matched": None}
 
 
 async def test_the_rankings_interleave_with_the_whole_conversations_first_at_each_depth():
@@ -143,6 +144,7 @@ async def test_records_without_roles_get_nothing_added():
     found, trace = await with_person_turns(search_on(engine), limit=3, person_turns=3)
     assert sources(found) == sources(ordinary)
     assert (trace.found, trace.added, trace.skipped) == (0, 0, None)
+    assert trace.none_matched == "no record in scope was found with role=user"
 
 
 async def test_a_failed_persons_search_keeps_the_ordinary_ranking_and_says_so():
@@ -189,7 +191,7 @@ async def test_a_context_shows_the_statement_its_ordinary_search_crowded_out_and
     assert "fourteenth of March" in block(theirs)
     # Its candidates are four times its limit, so both turns were in them, ranked below the replies.
     assert after["person_turns"] == {"asked": 2, "found": 2, "added": 0, "already_ranked": 2, "skipped": None,
-                                     "shown": 2}
+                                     "none_matched": None, "shown": 2}
     shown = {reference["chunk_id"] for reference in after["references"]}
     assert len(shown) == 4 and len(shown - {reference["chunk_id"] for reference in before["references"]}) == 1
 
@@ -205,6 +207,26 @@ async def test_a_context_scoped_to_a_role_searches_once_and_says_why():
     _, receipt = await MemoryContext(engine, "s", "now", where={"role": "assistant"}, person_turns=2).prepare(ASK)
     assert receipt["person_turns"]["skipped"] == "the scope already names whose turns to search (role=assistant)"
     assert receipt["person_turns"]["shown"] == 0
+
+
+async def test_a_context_over_records_that_name_the_person_otherwise_says_so_and_can_name_them():
+    # LangChain's adapter stores the person's turns as role=human.
+    engine = await conversation([
+        Record(content=text, kind="conversation", source=str(n), metadata={"role": "human" if role == "user" else "ai"})
+        for n, (role, text) in enumerate(TURNS)])
+    default, receipt = await MemoryContext(engine, "s", "now", limit=4, person_turns=2).prepare(ASK)
+    assert "fourteenth of March" not in block(default)
+    assert receipt["person_turns"]["found"] == 0
+    assert receipt["person_turns"]["none_matched"] == "no record in scope was found with role=user"
+    named, receipt = await MemoryContext(engine, "s", "now", limit=4, person_turns=2, person_role="human").prepare(ASK)
+    assert "fourteenth of March" in block(named)
+    assert receipt["person_turns"]["found"] == 2 and receipt["person_turns"]["none_matched"] is None
+
+
+@pytest.mark.parametrize("bad", ["", "  ", None, 3])
+def test_a_context_refuses_an_unnamed_person_role(bad):
+    with pytest.raises(ValueError, match="person_role"):
+        MemoryContext(object(), "s", "now", person_turns=1, person_role=bad)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad", [-1, 21, True, 1.5])
@@ -236,7 +258,8 @@ async def test_a_context_that_reads_an_overview_says_it_searched_no_turns(monkey
         [{"role": "user", "content": "Hello! What have we been working on?"}])
     assert receipt["retrieval_mode"] == "overview"
     assert receipt["person_turns"] == {"asked": 2, "found": 0, "added": 0, "already_ranked": 0, "shown": 0,
-                                       "skipped": "an overview reads the records in time order and ranks nothing"}
+                                       "skipped": "an overview reads the records in time order and ranks nothing",
+                                       "none_matched": None}
 
 
 def test_a_context_refuses_person_turns_with_adaptive_retrieval():
