@@ -16,19 +16,31 @@ position ``ceil(q * n)`` of the sorted sample.
 from __future__ import annotations
 
 import math
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass, field
-from typing import Iterable, Optional, Sequence
+from datetime import datetime
+from typing import Iterable, Optional, Protocol, Sequence, runtime_checkable
 
-from ..core.ports import Event
+from ..core.errors import InvalidInput
+from ..core.ports import EVENT_SCHEMA_VERSION, Event, EventLog
 from ..core.timeutil import parse_rfc3339
-from .payload import mapping, sequence, items, number, integer
+from .payload import integer, items, mapping, sequence
 
 
 @dataclass
 class Window:
     since: Optional[str]
     until: Optional[str]
+
+    def bounds(self) -> tuple[datetime | None, datetime | None]:
+        try:
+            lo = parse_rfc3339(self.since) if self.since is not None else None
+            hi = parse_rfc3339(self.until) if self.until is not None else None
+        except ValueError:
+            raise InvalidInput("since and until must be RFC 3339 timestamps or dates") from None
+        if lo is not None and hi is not None and hi < lo:
+            raise InvalidInput("until must not precede since")
+        return lo, hi
 
 
 @dataclass
@@ -38,6 +50,7 @@ class Coverage:
     latest: Optional[str]
     truncated: bool
     schema_versions: list[int]
+    unsupported_events: int = 0
 
 
 @dataclass
@@ -72,38 +85,108 @@ def nearest_rank(sorted_values: Sequence[float], q: float) -> Optional[float]:
     return sorted_values[min(rank, len(sorted_values)) - 1]
 
 
+@runtime_checkable
+class _WindowReader(Protocol):
+    """Optional fast path. Existing event adapters need only EventLog.query."""
+
+    async def query_window(self, space: str, *, since: datetime | None, until: datetime | None,
+                           limit: int) -> list[Event]: ...
+
+
+async def _receipts(log: EventLog, space: str, window: Window, limit: int) -> list[Event]:
+    lo, hi = window.bounds()
+    if isinstance(log, _WindowReader):
+        return await log.query_window(space, since=lo, until=hi, limit=limit)
+    # The smallest built-in backend page cap is 10,000. For a historical
+    # window or a larger report, walk ascending IDs up to a fixed high-water
+    # mark. Receipt order can differ from observation time.
+    if hi is None and limit <= 10_000 and (lo is None or lo.microsecond % 1000 == 0):
+        return await log.query(space, since=window.since, limit=limit)
+    newest = await log.query(space, since=window.since, limit=1)
+    if not newest:
+        return []
+    selected: deque[Event] = deque(maxlen=limit)
+    cursor, stop = 0, newest[0].event_id
+    while cursor < stop:
+        page = await log.query(space, since=window.since, limit=1000, after_id=cursor)
+        if not page:
+            break
+        for event in page:
+            if event.event_id <= cursor or event.space != space:
+                raise InvalidInput("event log must return scoped ascending receipt IDs")
+            cursor = event.event_id
+            if cursor > stop:
+                break
+            at = parse_rfc3339(event.ts)
+            if (lo is None or at >= lo) and (hi is None or at < hi):
+                selected.append(event)
+    return list(reversed(selected))
+
+
+async def read(log: EventLog, space: str, *, since: str | None = None, until: str | None = None,
+               limit: int = 5000) -> Report:
+    """Take the newest matching receipts, looking one past the limit for coverage."""
+    if type(limit) is not int or not 1 <= limit <= 20_000:
+        raise InvalidInput("limit must be between 1 and 20000")
+    events = await _receipts(log, space, Window(since, until), limit + 1)
+    if any(event.space != space for event in events):
+        raise InvalidInput("event log returned receipts from another space")
+    return compute(events[:limit], since, until, truncated=len(events) > limit)
+
+
+def _failed(event: Event) -> bool:
+    if event.kind == "job":
+        return event.payload.get("status") == "failed"
+    if event.kind == "agent":
+        return event.payload.get("ok") is False
+    return "error" in event.payload
+
+
 def compute(events: Iterable[Event], since: Optional[str] = None, until: Optional[str] = None, truncated: bool = False) -> Report:
     """Summarise the events that fall in ``[since, until)``.
 
-    ``truncated`` says whether the caller's read hit its limit, so the
-    report can say its coverage is partial.
+    ``truncated`` indicates the caller omitted matching receipts.
     """
-    lo = parse_rfc3339(since) if since else None
-    hi = parse_rfc3339(until) if until else None
-    kept: list[Event] = []
+    window = Window(since, until)
+    lo, hi = window.bounds()
+    dated: list[tuple[datetime, Event]] = []
     for e in events:
         t = parse_rfc3339(e.ts)
         if (lo is None or t >= lo) and (hi is None or t < hi):
-            kept.append(e)
-    kept.sort(key=lambda e: (e.ts, e.event_id))
+            dated.append((t, e))
+    dated.sort(key=lambda pair: (pair[0], pair[1].event_id))
 
-    failures = Counter(e.kind for e in kept if "error" in e.payload)
-    ok = [e for e in kept if "error" not in e.payload]
+    failures: Counter[str] = Counter()
+    embedders: set[str] = set()
     by_kind: dict[str, list[Event]] = defaultdict(list)
-    for e in ok:
+    tool_results: list[Event] = []
+    unsupported = 0
+    for _, e in dated:
+        if e.schema_version != EVENT_SCHEMA_VERSION:
+            unsupported += 1
+            continue
+        if e.kind == "agent" and e.payload.get("event") == "tool_result":
+            tool_results.append(e)
+        if _failed(e):
+            failures[e.kind] += 1
+            continue
         by_kind[e.kind].append(e)
+        if e.payload.get("embedder"):
+            embedders.add(str(e.payload["embedder"]))
 
     report = Report(
-        window=Window(since, until),
+        window=window,
         coverage=Coverage(
-            events_considered=len(kept),
-            earliest_retained=kept[0].ts if kept else None,
-            latest=kept[-1].ts if kept else None,
+            events_considered=len(dated),
+            earliest_retained=dated[0][1].ts if dated else None,
+            latest=dated[-1][1].ts if dated else None,
             truncated=truncated,
-            schema_versions=sorted({e.schema_version for e in kept}),
+            unsupported_events=unsupported,
+            schema_versions=sorted({e.schema_version for _, e in dated}),
         ),
         failures=dict(failures),
-        embedders=sorted({str(e.payload.get("embedder")) for e in ok if e.payload.get("embedder")}),
+        embedders=sorted(embedders),
+        daily=_daily_counts(dated),
     )
     report.metrics += recall_metrics(by_kind["recall"])
     report.metrics += ingest_metrics(by_kind["remember"])
@@ -111,8 +194,65 @@ def compute(events: Iterable[Event], since: Optional[str] = None, until: Optiona
     report.metrics += feedback_metrics(by_kind["recall"], by_kind["feedback"])
     report.metrics += scope_metrics(by_kind["recall"])
     report.metrics += turn_metrics(by_kind["conversation_turn"])
-    report.daily = daily_counts(kept)
+    report.metrics += agent_metrics(tool_results)
     return report
+
+
+def _daily_counts(dated: Iterable[tuple[datetime, Event]]) -> dict[str, dict[str, int]]:
+    days: dict[str, Counter[str]] = defaultdict(Counter)
+    for instant, event in dated:
+        days[instant.date().isoformat()][event.kind] += 1
+    return {day: dict(days[day]) for day in sorted(days)}
+
+
+def daily_counts(events: list[Event]) -> dict[str, dict[str, int]]:
+    """Count all retained events by UTC date, including unsuccessful operations."""
+    return _daily_counts((parse_rfc3339(e.ts), e) for e in events)
+
+
+def _finite(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        return None
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def _latencies(events: list[Event]) -> dict[str, list[float]]:
+    samples: dict[str, list[float]] = defaultdict(list)
+    for event in events:
+        raw = event.payload.get("latency_ms")
+        if event.kind == "remember":
+            moments = {"total": raw}
+        elif isinstance(raw, dict):
+            moments = raw
+        else:
+            continue
+        for name, duration in moments.items():
+            value = _finite(duration)
+            if value is not None and value >= 0:
+                samples[name].append(value)
+    for values in samples.values():
+        values.sort()
+    return samples
+
+
+def agent_metrics(results: list[Event]) -> list[Metric]:
+    outcomes = [e.payload["ok"] for e in results if isinstance(e.payload.get("ok"), bool)]
+    durations = sorted(v for e in results if (v := _finite(e.payload.get("duration_ms"))) is not None and v >= 0)
+    metrics = [
+        Metric("agent.tool_results", len(results), len(results), "tool result receipts", "results",
+               "Agent tool results, including failures and results with no reported outcome."),
+        Metric("agent.tool_success_share", _share(outcomes.count(True), len(outcomes)), len(outcomes),
+               "tool results with a boolean outcome", "share", "Fraction of reported outcomes marked successful.",
+               "A successful tool call does not establish that the agent completed its task."),
+    ]
+    for q, name in ((0.5, "p50"), (0.95, "p95")):
+        metrics.append(Metric(f"agent.tool_duration_ms.{name}", nearest_rank(durations, q), len(durations),
+                              "tool results with a measured duration", "ms",
+                              f"Nearest-rank {name} of connector-reported durations, including failed calls."))
+    return metrics
 
 
 def turn_metrics(turns: list[Event]) -> list[Metric]:
@@ -125,6 +265,7 @@ def turn_metrics(turns: list[Event]) -> list[Metric]:
     out: list[Metric] = []
     for mode in ("text", "voice"):
         own = [e for e in turns if e.payload.get("mode") == mode]
+        samples = _latencies(own)
         out.append(Metric(f"conversation.{mode}.turns", len(own), len(own), f"{mode} turns recorded", "turns",
                           f"conversation_turn events with mode {mode} in the window."))
         for moment, why in (("total", "the turn's end, from hearing the question to the reply recorded"),
@@ -133,8 +274,7 @@ def turn_metrics(turns: list[Event]) -> list[Metric]:
                             ("first_audio", "the first audio sent to the listener")):
             if moment == "first_audio" and mode == "text":
                 continue
-            values = sorted(number(mapping(e.payload["latency_ms"])[moment]) for e in own
-                            if isinstance(e.payload.get("latency_ms"), dict) and moment in mapping(e.payload["latency_ms"]))
+            values = samples[moment]
             for q, name in ((0.5, "p50"), (0.95, "p95")):
                 out.append(Metric(f"conversation.{mode}.latency_ms.{moment}.{name}", nearest_rank(values, q), len(values),
                                   f"{mode} turns that reached {moment}", "ms",
@@ -147,24 +287,25 @@ def recall_metrics(recalls: list[Event]) -> list[Metric]:
     out: list[Metric] = []
     out.append(Metric("recall.count", len(recalls), len(recalls), "successful recalls", "recalls",
                       "Recall events without an error field in the window."))
-    totals = sorted(number(mapping(e.payload["latency_ms"])["total"]) for e in recalls
-                    if isinstance(e.payload.get("latency_ms"), dict) and "total" in mapping(e.payload["latency_ms"]))
+    samples = _latencies(recalls)
+    totals = samples["total"]
     for q, name in ((0.5, "p50"), (0.95, "p95")):
         out.append(Metric(f"recall.latency_ms.{name}", nearest_rank(totals, q), len(totals), "successful recalls with a measured total",
                           "ms", f"Nearest-rank {name} of latency_ms.total measured by perf_counter around the whole recall.",
                           "Operational timing on this machine; says nothing about answer quality."))
-    for lane in ("embed", "vector", "text"):
-        vals = sorted(number(mapping(e.payload["latency_ms"])[lane]) for e in recalls
-                      if isinstance(e.payload.get("latency_ms"), dict) and lane in mapping(e.payload["latency_ms"]))
-        out.append(Metric(f"recall.latency_ms.{lane}.p50", nearest_rank(vals, 0.5), len(vals),
-                          f"successful recalls where the {lane} step ran", "ms",
-                          f"Nearest-rank median of latency_ms.{lane}."))
+    for lane in ("embed", "vector", "text", "context", "question", "entity", "image", "rerank"):
+        vals = samples[lane]
+        for q, name in ((0.5, "p50"), (0.95, "p95")):
+            out.append(Metric(f"recall.latency_ms.{lane}.{name}", nearest_rank(vals, q), len(vals),
+                              f"successful recalls with a measured {lane} step", "ms",
+                              f"Nearest-rank {name} of latency_ms.{lane}."))
 
     nonempty = [e for e in recalls if e.payload.get("items")]
-    tops = [items(e.payload["items"])[0] for e in nonempty]
-    both = sum(1 for t in tops if set(mapping(t.get("lanes") or {}).keys()) >= {"vector", "text"})
-    vonly = sum(1 for t in tops if set(mapping(t.get("lanes") or {}).keys()) == {"vector"})
-    tonly = sum(1 for t in tops if set(mapping(t.get("lanes") or {}).keys()) == {"text"})
+    tops = [mapping(sequence(e.payload["items"])[0]) for e in nonempty]
+    lanes = Counter(frozenset(mapping(t.get("lanes") or {})) for t in tops)
+    both = sum(count for keys, count in lanes.items() if keys >= {"vector", "text"})
+    vonly = lanes[frozenset({"vector"})]
+    tonly = lanes[frozenset({"text"})]
     n = len(nonempty)
     for name, count in (("both_lanes", both), ("vector_only", vonly), ("text_only", tonly)):
         out.append(Metric(f"recall.top_item.{name}_share", _share(count, n), n, "successful recalls that returned at least one item",
@@ -172,10 +313,10 @@ def recall_metrics(recalls: list[Event]) -> list[Metric]:
                           "Lane overlap is an observation about the retrievers agreeing, not relevance."))
 
     by_embedder: dict[str, list[float]] = defaultdict(list)
-    for e in nonempty:
-        sim = items(e.payload["items"])[0].get("similarity")
+    for e, top in zip(nonempty, tops):
+        sim = _finite(top.get("similarity"))
         if sim is not None and e.payload.get("embedder"):
-            by_embedder[str(e.payload["embedder"])].append(number(sim))
+            by_embedder[str(e.payload["embedder"])].append(sim)
     for embedder, sims in sorted(by_embedder.items()):
         sims.sort()
         out.append(Metric(f"recall.top_similarity.{embedder}", {"p10": nearest_rank(sims, 0.1), "median": nearest_rank(sims, 0.5),
@@ -184,18 +325,19 @@ def recall_metrics(recalls: list[Event]) -> list[Metric]:
                           "Nearest-rank p10/median/p90 of the top item's cosine similarity, grouped by full embedder id.",
                           "Uncalibrated: no confidence or quality class is derived from it. Hash embedders measure word overlap, not meaning."))
 
-    reductions = sorted(1.0 - number(e.payload["returned_bytes"]) / number(e.payload["space_bytes"])
-                        for e in recalls if number(e.payload.get("space_bytes") or 0) > 0)
+    reductions = sorted(1.0 - returned / size for e in recalls
+                        if (size := _finite(e.payload.get("space_bytes"))) is not None and size > 0
+                        and (returned := _finite(e.payload.get("returned_bytes"))) is not None and returned >= 0)
     out.append(Metric("recall.byte_context_reduction.median", nearest_rank(reductions, 0.5), len(reductions),
-                      "successful recalls in a non-empty space", "share of bytes",
+                      "successful recalls with both byte counts and a non-empty space", "share of bytes",
                       "Median of 1 - returned_bytes / space_bytes, where space_bytes is every stored byte in the space.",
                       "Bytes, not tokens, and not the whole prompt; undefined on an empty space."))
     degraded = sum(1 for e in recalls if e.payload.get("degraded"))
     out.append(Metric("recall.degraded_count", degraded, len(recalls), "successful recalls", "recalls",
-                      "Recalls that answered with one lane after the other failed."))
-    judged = [e for e in recalls if e.payload.get("low_confidence") is not None]
+                      "Successful recalls with one or more recorded degradation reasons."))
+    judged = [e for e in recalls if isinstance(e.payload.get("low_confidence"), bool)]
     flagged = sum(1 for e in judged if e.payload["low_confidence"])
-    floors = sorted({number(e.payload["similarity_floor"]) for e in judged if e.payload.get("similarity_floor") is not None})
+    floors = sorted({v for e in judged if (v := _finite(e.payload.get("similarity_floor"))) is not None})
     out.append(Metric("recall.low_confidence_share", _share(flagged, len(judged)), len(judged),
                       "successful recalls judged against a similarity floor", "share",
                       "Recalls flagged low_confidence (best vector hit below the engine's floor, or nothing found) over recalls that had "
@@ -208,20 +350,33 @@ def recall_metrics(recalls: list[Event]) -> list[Metric]:
 def ingest_metrics(remembers: list[Event]) -> list[Metric]:
     fresh = sum(integer(e.payload.get("fresh", 0)) for e in remembers)
     dedup = sum(integer(e.payload.get("deduplicated", 0)) for e in remembers)
-    records = fresh + dedup
+    measured = [e for e in remembers if "failed" in e.payload]
+    failed = sum(integer(e.payload["failed"]) for e in measured)
+    measured_records = failed + sum(integer(e.payload.get(key, 0)) for e in measured for key in ("fresh", "deduplicated"))
+    records = fresh + dedup + failed
+    totals = _latencies(remembers)["total"]
     return [
         Metric("ingest.calls", len(remembers), len(remembers), "successful remember calls", "calls",
-               "remember/remember_many calls without an error field."),
+               "Completed remember, remember_many and replace calls, including partial batches."),
         Metric("ingest.fresh_episodes", fresh, records, "records offered", "episodes", "Records stored as new episodes."),
         Metric("ingest.deduplicated", dedup, records, "records offered", "records",
-               "Records identical to an episode already in the space (or earlier in the batch); nothing stored."),
+               "Records with an identity already stored in the space or earlier in the batch."),
+        Metric("ingest.failed_records", failed if measured else None, measured_records,
+               "records offered with individual failure accounting", "records",
+               "Records rejected individually in completed partial batches. Whole-call errors appear in failures.",
+               "Older events did not distinguish rejected records from fresh episodes."),
         Metric("ingest.dedup_fraction", _share(dedup, records), records, "records offered", "share",
-               "deduplicated / (fresh + deduplicated)."),
+               "deduplicated / (fresh + deduplicated + failed)."),
         Metric("ingest.stored_bytes", sum(integer(e.payload.get("bytes", 0)) for e in remembers), records, "records offered", "bytes",
                "Bytes of newly stored episode content (deduplicated records contribute none).",
                "Input bytes offered are not recorded separately yet."),
         Metric("ingest.chunks", sum(integer(e.payload.get("chunks", 0)) for e in remembers), fresh, "fresh episodes", "chunks",
                "Chunks created for fresh episodes."),
+    ] + [
+        Metric(f"ingest.latency_ms.{name}", nearest_rank(totals, q), len(totals),
+               "completed ingestion calls with a measured total", "ms",
+               f"Nearest-rank {name} of recorded call duration, including batch calls.")
+        for q, name in ((0.5, "p50"), (0.95, "p95"))
     ]
 
 
@@ -245,15 +400,27 @@ def ledger_metrics(asserts: list[Event], closes: list[Event]) -> list[Metric]:
 
 
 def feedback_metrics(recalls: list[Event], feedback: list[Event]) -> list[Metric]:
-    latest: dict[tuple[int, int], bool] = {}
-    for e in feedback:  # events arrive oldest first, so the last write wins
-        latest[(integer(e.payload["recall_event_id"]), integer(e.payload["chunk_id"]))] = bool(e.payload["useful"])
-    judged = len(latest)
-    useful = sum(1 for v in latest.values() if v)
     returned = sum(len(sequence(e.payload.get("items") or [])) for e in recalls)
+    latest: dict[tuple[str, int, int], bool] = {}
+    for e in feedback:  # events arrive oldest first, so the last write wins
+        ref, chunk, vote = e.payload.get("recall_event_id"), e.payload.get("chunk_id"), e.payload.get("useful")
+        if type(ref) is int and type(chunk) is int and isinstance(vote, bool):
+            latest[(e.space, ref, chunk)] = vote
+    judged = useful = 0
+    for recall in recalls:
+        if not latest:
+            break
+        for item in items(recall.payload.get("items") or []):
+            chunk = item.get("chunk_id")
+            if type(chunk) is not int:
+                continue
+            matched = latest.pop((recall.space, recall.event_id, chunk), None)
+            if matched is not None:
+                judged += 1
+                useful += int(matched)
     return [
         Metric("feedback.judged_items", judged, returned, "items returned by recalls in the window", "items",
-               "Distinct (recall, chunk) pairs with at least one judgement; the latest judgement per pair is kept.",
+               "Returned items with a judgement in the same space and window. Only the latest vote per recall and chunk counts.",
                "Actor is the space's key holder; no per-person identity is recorded yet."),
         Metric("feedback.useful_share", _share(useful, judged), judged, "judged items", "share",
                "useful / judged over the latest judgement per item.",
@@ -274,15 +441,6 @@ def scope_metrics(recalls: list[Event]) -> list[Metric]:
                "Explicit where-filter values recorded on recall events, top five per key.",
                "Counts of filters people asked for, not users served and not a permission boundary."),
     ]
-
-
-def daily_counts(events: list[Event]) -> dict[str, dict[str, int]]:
-    """Events per UTC day and kind, for the sparkline. Coverage caveat: a
-    day with no retained events shows nothing, which is not zero activity."""
-    days: dict[str, Counter] = defaultdict(Counter)
-    for e in events:
-        days[e.ts[:10]][e.kind] += 1
-    return {day: dict(c) for day, c in sorted(days.items())}
 
 
 def _share(count: int, n: int) -> Optional[float]:

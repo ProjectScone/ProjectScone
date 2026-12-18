@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot telemetry · ProjectScone</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f8f7f1;color:#162e29;font:16px/1.5 system-ui,sans-serif;margin:0}
+main{max-width:970px;margin:auto;padding:36px 28px 55px}
+header{display:flex;justify-content:space-between;gap:14px;border-top:3px solid;padding-top:14px}
+header,b,legend{font:600 12px/1.45 ui-monospace,monospace;text-transform:uppercase;letter-spacing:1px}
+header span:last-child{color:#006657}
+h1,h2,strong{font-family:Georgia,serif;font-weight:500}
+h1{font-size:clamp(35px,5vw,57px);line-height:1.06;letter-spacing:-1.6px;margin:36px 0 12px}
+h2{font-size:26px;line-height:1.25;margin:26px 0 6px}
+p{max-width:755px;color:#435955;margin:6px 0}
+fieldset{min-width:0;margin:26px 0 0;padding:0;border:0}
+legend{padding:0 0 10px}
+input{position:absolute;opacity:0;width:1px;height:1px}
+label{display:inline-block;padding:9px 17px;margin:0 3px 6px 0;border:1px solid #a8bab2;border-radius:5px;font-size:15px;cursor:pointer}
+input:checked+label{background:#005f53;border-color:#005f53;color:white}
+label:hover{border-color:#005f53}
+input:focus-visible+label{outline:3px solid #bd661b;outline-offset:2px}
+article{display:none;border-bottom:1px solid #cad4cc;padding-bottom:24px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin:20px 0;border-block:1px solid #cad4cc;padding:18px 0 22px;font-size:14px;color:#42605a}
+strong{display:block;font-size:clamp(30px,4.5vw,46px);line-height:1.3;color:#005f53;font-variant-numeric:tabular-nums}
+.row{display:grid;grid-template-columns:96px 1fr 86px;gap:12px;align-items:center;margin-top:9px}
+.row span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:14px;background:#869991}.row+.row .bar{background:#e3e8df}
+i{display:block;height:100%;background:#006255}
+.timeline{display:grid;grid-template-columns:repeat(48,1fr);gap:2px;margin:16px 0 8px;height:32px}
+.timeline i{background:#dfe3db}.timeline .change,.legend span:first-child:before{background:#006255}
+.timeline .beat,.legend span:nth-child(2):before{background:#cb721f}
+.legend{font-size:14px;display:flex;gap:6px 22px;flex-wrap:wrap}
+.legend span:before{display:inline-block;content:"";width:10px;height:10px;margin-right:7px;background:#dfe3db}
+.scroll{overflow:auto}table{width:100%;margin:15px 0;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:9px;border-bottom:1px solid #ccd3cb;font-size:14px}th:first-child{text-align:left}
+footer{color:#526760;font-size:13px;margin-top:25px}
+@media(max-width:600px){.stats{grid-template-columns:1fr 1fr}.stats div:first-child{grid-column:span 2}
+ .timeline{gap:1px}.row{grid-template-columns:75px 1fr 70px;gap:6px;font-size:13px}
+ main{padding:21px 16px}.stats,.legend,header{font-size:12px}label{padding:8px 12px}h1{margin-top:28px}th,td{padding:7px;font-size:13px}}
+{{rules}}
+</style>
+<body><main>
+<header><span>ProjectScone / Edge compute</span><span>Offline simulation</span></header>
+<h1>When should a robot check in?</h1>
+<p>Three robots recorded one reading per second during a two-minute outage. Each changed state every 12 seconds. Choose how often to confirm an unchanged state and compare what gets sent on reconnect.</p>
+<fieldset>
+<legend>Heartbeat interval</legend>
+{{controls}}
+{{panels}}
+<h2>What survived the outage?</h2>
+<p>All 27 changes survived every run. Each robot retried its first batch after a lost acknowledgement.
+Scone recognized all 24 retries and stored each observation once. All three retrieval checks passed.</p>
+<h2>Compare intervals</h2>
+<p>In this simulation, a six-second heartbeat left fewer gaps than an eight-second heartbeat for the same number of bytes.</p>
+<div class="scroll"><table><thead><tr><th>Heartbeat</th><th>Queued</th><th>Bytes</th><th>Gap (s)</th><th>Replay (ms)</th></tr></thead>
+<tbody>{{rows}}</tbody></table></div>
+</fieldset>
+<footer>Five pairs of trials per setting on one computer. Payload sizes include retries and exclude packet headers and acknowledgements. Replay includes SQLite and Scone indexing. Gaps describe the reconstructed timeline. The coordinator received nothing during the outage. This experiment did not measure radio performance, energy use or robot control.</footer>
+</main></body></html>

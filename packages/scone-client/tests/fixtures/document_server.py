@@ -11,12 +11,14 @@ from scone_memory.backends.sqlite import SqliteDocumentStore, SqliteVectorIndex
 from scone_memory.api.app import create_app
 from scone_memory.ingestion.formats.registry import BuiltinDocumentParser
 from scone_memory.ingestion.import_service import DocumentImportService, ImportParserBinding
+from scone_memory.observability.events import SqliteEventLog
 
 
 async def run():
     state, port = Path(sys.argv[1]), int(sys.argv[2])
     memory = await MemoryEngine(SqliteDocumentStore(state / 'catalog.db'), SqliteVectorIndex(state / 'catalog.db'),
-                                HashEmbedder(), blobs=FileBlobStore(state / 'blobs')).open()
+                                HashEmbedder(), events=SqliteEventLog(state / 'events.db'),
+                                blobs=FileBlobStore(state / 'blobs')).open()
 
     class Parser:
         async def parse(self, data, filename, limits):

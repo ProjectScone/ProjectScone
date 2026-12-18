@@ -28,12 +28,37 @@ exactly one space).
 | `close_fact(fact_id, reason)` | `POST /v1/facts/{id}/close` | `int` (the closed id) |
 | `profile()` | `GET /v1/profile` | `Profile(static_facts, dynamic)` |
 | `status()` | `GET /v1/status` | `Status` |
+| `metrics(since=None, until=None, limit=5000)` | `GET /v1/metrics` on the Python server | `MetricReport` |
 | `tags()` | `GET /v1/tags` | `list[Tag]` |
 
 Every non-2xx answer raises `SconeError`, carrying `.status` (the HTTP code,
 or `None` when the request never reached a server) and `.message` (the
 server's `{"error": ...}` text, or the plain-text body axum's own extractor
 rejections use).
+
+## Operational metrics
+
+The Python server summarizes the space attached to your key. Dates start
+at midnight UTC. The end of the window is exclusive. The server selects
+up to 20,000 matching receipts and sends the summary in one request.
+
+```python
+with Scone() as memory:
+    report = memory.metrics(since="2025-01-02", until="2025-01-03")
+    if report.coverage is None:
+        print(report.evidence)
+    else:
+        if report.coverage.truncated:
+            print("Partial window. Narrow the dates or increase the limit.")
+        latency = report.metrics["recall.latency_ms.p95"]
+        if latency.n:
+            print(latency.value, latency.unit, "over", latency.n, latency.denominator)
+```
+
+An attached log with zero events has `coverage.events_considered == 0`.
+Missing measurements retain `None` and a sample count of zero. For each
+metric, `definition` and `caveat` describe what was measured. The report
+also includes daily counts, failures and the embedders used.
 
 ## Response limits
 

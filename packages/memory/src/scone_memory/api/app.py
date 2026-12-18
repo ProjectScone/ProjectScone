@@ -1635,15 +1635,18 @@ def create_app(
         after that id: a cursor a live reader can follow without losing a
         burst. next_after_id is the last id returned, or the cursor itself
         when nothing new arrived."""
+        metrics.Window(since, None).bounds()
         if engine.events is None:
             return {"events": [], "evidence": "none: no event log attached"}
         limit = max(1, min(limit, 1000))
-        events = await engine.events.query(space, kind=kind, since=since, limit=limit, after_id=after_id)
+        events = await engine.events.query(space, kind=kind, since=since, limit=limit + 1, after_id=after_id)
+        truncated = len(events) > limit
+        events = events[:limit]
         body: dict[str, object] = {
             "events": [event_json(e) for e in events],
             "evidence": engine.events.name,
             "queries_recorded": "text" if engine.record_queries else "hash",
-            "truncated": len(events) >= limit,
+            "truncated": truncated,
         }
         if after_id is not None:
             body["next_after_id"] = events[-1].event_id if events else after_id
@@ -1679,10 +1682,10 @@ def create_app(
         """Computed from the retained events in [since, until). The reply
         says how many events it saw and whether the read was truncated."""
         if engine.events is None:
+            metrics.Window(since, until).bounds()
             return {"evidence": "none: no event log attached", "metrics": [], "coverage": None}
         limit = max(1, min(limit, 20000))
-        events = await engine.events.query(space, since=since, limit=limit)
-        report = metrics.compute(events, since=since, until=until, truncated=len(events) >= limit)
+        report = await metrics.read(engine.events, space, since=since, until=until, limit=limit)
         return {"evidence": engine.events.name, **report.as_dict()}
 
     @app.get("/v1/graph")

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import deque
+from datetime import datetime
 from itertools import count
 from pathlib import Path
 from typing import Callable, Optional
@@ -70,16 +71,22 @@ class InMemoryEventLog:
         self, space: str, kind: Optional[str] = None, since: Optional[str] = None, limit: int = 100,
         after_id: Optional[int] = None,
     ) -> list[Event]:
+        return await self.query_window(space, since=parse_rfc3339(since) if since else None, until=None,
+                                       limit=limit, kind=kind, after_id=after_id)
+
+    async def query_window(self, space: str, *, since: datetime | None, until: datetime | None,
+                           limit: int, kind: str | None = None, after_id: int | None = None) -> list[Event]:
         out: list[Event] = []
-        floor = parse_rfc3339(since) if since else None
         ordered = self._events if after_id is not None else reversed(self._events)
         for event in ordered:
             if event.space != space or (kind and event.kind != kind):
                 continue
             if after_id is not None and event.event_id <= after_id:
                 continue
-            if floor is not None and parse_rfc3339(event.ts) < floor:
-                continue
+            if since is not None or until is not None:
+                at = parse_rfc3339(event.ts)
+                if (since is not None and at < since) or (until is not None and at >= until):
+                    continue
             out.append(event)
             if len(out) == limit:
                 break
@@ -94,6 +101,7 @@ class SqliteEventLog:
         id INTEGER PRIMARY KEY, ts TEXT NOT NULL, space TEXT NOT NULL, kind TEXT NOT NULL,
         schema_version INTEGER NOT NULL, payload TEXT NOT NULL, dedup_key TEXT);
     CREATE INDEX IF NOT EXISTS events_space_kind ON events(space, kind, id);
+    CREATE INDEX IF NOT EXISTS events_space_id ON events(space, id);
     CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
     CREATE UNIQUE INDEX IF NOT EXISTS events_dedup ON events(space, dedup_key) WHERE dedup_key IS NOT NULL;
     """
@@ -113,6 +121,9 @@ class SqliteEventLog:
             Path(target).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(target)
         self.conn.row_factory = sqlite3.Row
+        # Legacy timestamps can include offsets or omit fractional seconds.
+        # Compare UTC instants without rewriting the original evidence.
+        self.conn.create_function("scone_event_utc", 1, lambda ts: parse_rfc3339(ts).isoformat(timespec="microseconds"))
         self.conn.executescript(self.SCHEMA)
         self._appends = 0
 
@@ -177,14 +188,22 @@ class SqliteEventLog:
         self, space: str, kind: Optional[str] = None, since: Optional[str] = None, limit: int = 100,
         after_id: Optional[int] = None,
     ) -> list[Event]:
+        return await self.query_window(space, since=parse_rfc3339(since) if since else None, until=None,
+                                       limit=limit, kind=kind, after_id=after_id)
+
+    async def query_window(self, space: str, *, since: datetime | None, until: datetime | None,
+                           limit: int, kind: str | None = None, after_id: int | None = None) -> list[Event]:
         sql = "SELECT * FROM events WHERE space = ?"
         params: list[object] = [space]
         if kind:
             sql += " AND kind = ?"
             params.append(kind)
-        if since:
-            sql += " AND ts >= ?"
-            params.append(format_rfc3339(parse_rfc3339(since)))
+        if since is not None:
+            sql += " AND scone_event_utc(ts) >= ?"
+            params.append(since.isoformat(timespec="microseconds"))
+        if until is not None:
+            sql += " AND scone_event_utc(ts) < ?"
+            params.append(until.isoformat(timespec="microseconds"))
         if after_id is not None:
             sql += " AND id > ? ORDER BY id ASC LIMIT ?"
             params.extend([after_id, limit])

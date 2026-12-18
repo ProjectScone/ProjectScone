@@ -98,6 +98,12 @@ def clip(text: object, limit: int = MAX_TEXT_BYTES) -> tuple[str, bool]:
     return raw[:limit].decode(errors="ignore"), True
 
 
+def _tool_duration(payload: Mapping, out: dict) -> None:
+    duration = payload.get("duration_ms")
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 <= duration <= sys.float_info.max:
+        out["duration_ms"] = duration
+
+
 def normalise_claude(payload: Mapping) -> Optional[dict]:
     event = CLAUDE_EVENTS.get(str(payload.get("hook_event_name")))
     if event is None:
@@ -121,6 +127,7 @@ def normalise_claude(payload: Mapping) -> Optional[dict]:
         out["text"] = payload.get("tool_input")
         out["source_event_id"] = f"pre:{payload.get('tool_use_id')}" if payload.get("tool_use_id") else None
     elif event == "tool_result":
+        _tool_duration(payload, out)
         out["tool_name"] = payload.get("tool_name")
         out["tool_use_id"] = payload.get("tool_use_id")
         out["text"] = payload.get("tool_output", payload.get("tool_response"))
@@ -141,17 +148,19 @@ def normalise_codex(payload: Mapping) -> Optional[dict]:
     if hook_event == "PreToolUse":
         out.update(event="tool_use", tool_name=payload.get("tool_name"), tool_use_id=tool_id,
                    text=payload.get("tool_input"), source_event_id=f"pre:{tool_id}" if tool_id else None)
-    elif hook_event == "PostToolUse":
+    elif hook_event in ("PostToolUse", "PostToolUseFailure"):
         out.update(event="tool_result", tool_name=payload.get("tool_name"), tool_use_id=tool_id,
                    text=payload.get("tool_response", payload.get("tool_output")),
                    source_event_id=f"post:{tool_id}" if tool_id else None)
-        if "ok" in payload:
+        if hook_event == "PostToolUseFailure":
+            out["ok"] = False
+        elif "ok" in payload:
             out["ok"] = payload["ok"]
     elif "prompt" in payload:
         out.update(event="prompt", text=payload.get("prompt"), source_event_id=f"prompt:{turn}" if turn else None)
     elif "tool_response" in payload or "tool_output" in payload:
         out.update(event="tool_result", tool_name=payload.get("tool_name"), tool_use_id=payload.get("call_id") or payload.get("tool_use_id"),
-                   text=payload.get("tool_response", payload.get("tool_output")), ok=payload.get("ok", True),
+                   text=payload.get("tool_response", payload.get("tool_output")), ok=payload.get("ok"),
                    source_event_id=f"post:{payload.get('call_id') or payload.get('tool_use_id') or turn}" if (payload.get("call_id") or payload.get("tool_use_id") or turn) else None)
     elif "last_assistant_message" in payload:
         out.update(event="response", text=payload.get("last_assistant_message"), source_event_id=f"stop:{turn}" if turn else None)
@@ -161,6 +170,8 @@ def normalise_codex(payload: Mapping) -> Optional[dict]:
         out.update(event="session_end")
     else:
         return None
+    if out["event"] == "tool_result":
+        _tool_duration(payload, out)
     if payload.get("model"):
         out["model"] = str(payload["model"])
     return out

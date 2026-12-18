@@ -1,5 +1,9 @@
 # Experiments and measurements
 
+The [offline robot replay](edge-replay.md) compares sending every observation
+with sending state changes. It measures queued messages, retry traffic, recovery
+time and missing or duplicate records on one machine with SQLite.
+
 The [Qdrant storage protocol](qdrant-storage-v1.protocol.md) includes reproducible
 payload-index and HNSW-effort runners with retained per-query observations and
 exact references. The [scaling report](../docs/scaling-validation.md) records the

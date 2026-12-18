@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import math
 import hashlib
+import sys
 import time
 from dataclasses import dataclass
 from functools import partial
@@ -505,6 +506,25 @@ class MemoryEngine:
             return None
         return await self.events.append(NewEvent(ts=self.clock(), space=space, kind=kind, payload=payload, dedup_key=dedup_key))
 
+    async def _record_ingestion(self, space: str, records: Sequence[Record], outcomes: Sequence[Added],
+                                embedder: str, started: float) -> None:
+        if self.events is None:
+            return
+        fresh = duplicates = failed = chunks = stored_bytes = 0
+        for record, result in zip(records, outcomes, strict=True):
+            if result.outcome == "failed":
+                failed += 1
+            elif result.deduplicated:
+                duplicates += 1
+            else:
+                fresh += 1
+                chunks += result.chunks
+                stored_bytes += len(record.content.encode())
+        await self._emit(space, "remember", {
+            "records": len(records), "fresh": fresh, "deduplicated": duplicates, "failed": failed,
+            "chunks": chunks, "bytes": stored_bytes, "embedder": embedder, "latency_ms": _ms(started),
+        })
+
     @staticmethod
     def _query_hash(query: str) -> str:
         return hashlib.sha256(query.encode()).hexdigest()[:16]
@@ -768,6 +788,7 @@ class MemoryEngine:
                 # The schedule the stored episode holds, which this write did not change.
                 added = Added(episode_id=existing.episode_id, deduplicated=True, chunks=0, outcome="duplicate",
                               forget_after=existing.metadata.get(forget_after.KEY))
+                await self._record_ingestion(space, [record], [added], runtime.embedder.id, started)
                 return Replaced(added=added, outcome="duplicate", replaced=None)
             pending = await ingestion_batch.chunk_record(runtime, new)
             vectors, reused = await ingestion_batch.embed_pending_counted(runtime, space, [pending])
@@ -822,10 +843,7 @@ class MemoryEngine:
                     f"({type(error).__name__}); inspect the current record under {record.dedup_key!r} before retrying"
                 ) from error
             raise
-        await self._emit(space, "remember", {
-            "records": 1, "fresh": 1, "deduplicated": 0, "chunks": added.chunks,
-            "bytes": len(new.content.encode()), "embedder": runtime.embedder.id, "latency_ms": _ms(started),
-        })
+        await self._record_ingestion(space, [record], [added], runtime.embedder.id, started)
         outcome = "updated" if receipt is not None else added.outcome
         added = added.model_copy(update={"outcome": outcome, "replaced": receipt})
         return Replaced(added=added, outcome=outcome, replaced=receipt,
@@ -910,16 +928,7 @@ class MemoryEngine:
                 "latency_ms": _ms(started),
             })
             raise
-        fresh_count = sum(1 for a in resolved if not a.deduplicated)
-        await self._emit(space, "remember", {
-            "records": len(records),
-            "fresh": fresh_count,
-            "deduplicated": len(resolved) - fresh_count,
-            "chunks": sum(a.chunks for a in resolved),
-            "bytes": sum(len(r.content.encode()) for r, a in zip(records, resolved) if not a.deduplicated),
-            "embedder": self.embedder.id,
-            "latency_ms": _ms(started),
-        })
+        await self._record_ingestion(space, records, resolved, self.embedder.id, started)
         return resolved
 
     @property
@@ -1547,12 +1556,16 @@ class MemoryEngine:
             raise InvalidInput("episode_id must be an integer")
         if p.get("ok") is not None and not isinstance(p["ok"], bool):
             raise InvalidInput("ok must be a boolean")
-        if p.get("duration_ms") is not None and not isinstance(p["duration_ms"], (int, float)):
-            raise InvalidInput("duration_ms must be a number")
+        duration = p.get("duration_ms")
+        if duration is not None and (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                                     or not 0 <= duration <= sys.float_info.max):
+            raise InvalidInput("duration_ms must be a finite nonnegative number")
+        if "text_truncated" in p and (not isinstance(p["text_truncated"], bool) or text is None):
+            raise InvalidInput("text_truncated must be a boolean accompanying text")
         source_event_id = p.get("source_event_id")
         if source_event_id is not None and (not isinstance(source_event_id, str) or not 1 <= len(source_event_id) <= 128):
             raise InvalidInput("source_event_id must be a string of 1..=128 chars")
-        allowed = {"agent", "session_id", "project", "event", "text", "tool_name", "tool_use_id", "ok", "duration_ms",
+        allowed = {"agent", "session_id", "project", "event", "text", "text_truncated", "tool_name", "tool_use_id", "ok", "duration_ms",
                    "episode_id", "model", "source_event_id"}
         unknown = set(p) - allowed
         if unknown:

@@ -18,13 +18,14 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 import requests
 
 from ._response import DEFAULT_MAX_RESPONSE_BYTES, read_response
-from ._wire import Capabilities
+from ._wire import Capabilities, integer, text
 from .agents import AgentClient
 from .chat_imports import ChatImports
 from .document_jobs import DocumentJobs
 from .directory_sync import DirectorySyncRuns
 from .video_documents import VideoDocuments
 from .errors import SconeError
+from .metrics import MetricReport
 from .models import Added, Fact, Profile, Recall, Status, Tag
 
 __all__ = ["Scone", "DEFAULT_BASE_URL", "DEFAULT_TIMEOUT", "DEFAULT_MAX_RESPONSE_BYTES"]
@@ -228,6 +229,14 @@ class Scone:
         """Report the space's size, revision, and whether distillation is running."""
         return Status.from_json(self._request("GET", "/v1/status"))
 
+    def metrics(self, *, since: Optional[str] = None, until: Optional[str] = None, limit: int = 5000) -> MetricReport:
+        """Read the Python server's retained evidence in [since, until), newest receipts first."""
+        params = {"limit": str(integer(limit, 1, 20000))}
+        for name, bound in (("since", since), ("until", until)):
+            if bound is not None:
+                params[name] = text(bound, 64, name)
+        return MetricReport.from_json(self._request("GET", "/v1/metrics", params=params))
+
     def tags(self) -> List[Tag]:
         """List every tag in the space with its episode count, busiest first."""
         payload = self._request("GET", "/v1/tags")
@@ -238,7 +247,6 @@ class Scone:
     # ------------------------------------------------------------------
 
     def _video_frame(self, episode_id: int, ordinal: int, maximum: int) -> tuple[bytes, Mapping[str, str]]:
-        from ._wire import integer
         integer(episode_id, 1)
         integer(ordinal, 0, 99999)
         integer(maximum, 1, 10000000)

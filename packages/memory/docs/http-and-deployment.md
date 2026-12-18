@@ -28,6 +28,8 @@ the same rule, including the audio socket's hello.
 
 | Route | What |
 |---|---|
+| `GET /v1/events` | List receipts for this space. Pass `after_id` for forward pagination and resume from `next_after_id`. |
+| `GET /v1/metrics` | Summarize the [retained evidence](#reading-metrics) in a time window. |
 | `POST /v1/chat-imports` | Import an uploaded WhatsApp, Telegram, Discord or Slack export as one conversation memory per message, keyed so a grown export adds only what is new; see [Chat exports](chat-exports.md) |
 | `POST /v1/documents/pdf` · `GET /v1/episodes/{id}/pdf?chunk_id=...` | Parse an uploaded PDF text layer and inspect retained page evidence; see [PDF ingestion](pdf-ingestion.md) for dependency capabilities and bounds |
 | `POST /v1/episodes` | remember; `{content, tags?, source?, created_at?, kind?}`; unknown fields are refused |
@@ -40,6 +42,48 @@ the same rule, including the audio socket's hello.
 | `GET /v1/profile` · `GET /v1/tags` · `GET /v1/status` · `GET /healthz` | overviews; the profile's `static_facts` are the claims that hold now (one not yet valid, ended, or excluded stays out) and its `recent` is `dynamic` with its evidence, one `{episode_id, excerpt, created_at}` per entry, most recent by the episode's own time first, the same rule and shape the Rust engine serves; `?buckets=static\|dynamic\|both` adds `buckets` with the claims placed as static or dynamic, each bucket bounded by its own `static_limit`/`dynamic_limit` and `static_max_bytes`/`dynamic_max_bytes` and saying which bound cut it (see [static and dynamic buckets](retrieval-and-storage.md#static-and-dynamic-buckets)) |
 
 Errors are `{"error": "..."}` with 401, 404 or 422.
+
+## Reading metrics
+
+For a day in UTC, request
+`GET /v1/metrics?since=2025-01-02&until=2025-01-03&limit=5000`.
+The start is inclusive and the end is exclusive. Dates mean midnight UTC.
+RFC 3339 timestamps can include offsets. Invalid dates and reversed windows
+return 422. The default limit is 5,000 receipts and the maximum is 20,000.
+
+The Python interface accepts an attached event log and the same window.
+
+```python
+from scone_memory.observability.metrics import read
+
+report = await read(events, "fleet", since="2025-01-02", until="2025-01-03")
+for metric in report.metrics:
+    print(metric.name, metric.value, metric.unit, metric.n, metric.denominator)
+```
+
+Read `coverage` before comparing reports. Scone selects the newest matching
+receipts by ID, then orders them by UTC instant and ID. A full page has
+`truncated=true` only when another matching receipt exists. Retention may
+already have removed older evidence. Memory and SQLite filter the time
+window directly. Adapters that implement only the original event interface
+may need to scan older receipts for historical reports.
+
+- Daily totals include failed operations and unsupported schema versions.
+  `coverage.unsupported_events` counts receipts excluded from payload analysis.
+- `failures` counts failed calls, jobs with status `failed` and agent events
+  with `ok=false`. Partial batches report individual rejections through
+  `ingest.failed_records`. Older logs lack this field and may overstate fresh
+  records and bytes. Reading a report leaves those logs unchanged.
+- Feedback coverage counts returned items with a vote for that space, recall
+  and chunk in the selected receipts. The latest matching vote wins. A vote
+  without its recall still contributes to daily activity.
+- `agent.tool_results` counts tool results once per receipt, including failures.
+  `agent.tool_success_share` uses explicit boolean outcomes. The tool duration
+  percentiles include failures when the connector supplies `duration_ms`.
+  Missing outcomes and timings stay outside their respective denominators.
+- The p50 and p95 timings use nearest rank over finite, nonnegative samples.
+  Each retrieval stage has its own sample count. A missing timing yields
+  no sample. Ingestion duration measures one call, including the whole batch.
 
 ## Running it as a service
 

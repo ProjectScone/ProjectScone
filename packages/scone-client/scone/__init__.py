@@ -32,6 +32,7 @@ from .document_models import (DocumentAttachment, DocumentFormat, DocumentFormat
 from .video_documents import VideoDocuments
 from .video_models import VideoCatalogue, VideoFrame, VideoRegion, VideoInterpretation
 from .errors import SconeError
+from .metrics import Metric, MetricCoverage, MetricReport
 from .models import Added, Fact, Memory, Profile, Recall, Status, Tag
 
 from .agent_traps import TrapGraph, TrapNode, TrapEdge
@@ -42,6 +43,7 @@ from .agent_history import HistoryEntry, HistoryPage, HistoryStream
 __version__ = "0.2.1"
 
 __all__ = [
+    "Metric", "MetricCoverage", "MetricReport",
     "Scone",
     "VideoDocuments", "VideoCatalogue", "VideoFrame", "VideoRegion", "VideoInterpretation",
     "Capabilities",
