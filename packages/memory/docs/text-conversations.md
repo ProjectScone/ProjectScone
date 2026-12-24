@@ -167,10 +167,20 @@ on `scone serve` and on `scone serve-conversations --model-factory`:
 | `SCONE_CONVERSATIONS_SESSION_TURNS` | 0 | 0..4 |
 | `SCONE_CONVERSATIONS_PERSON_TURNS` | 0 | 0..20 |
 
-The turns of the conversation being held are never recalled into it, since the model
-already has them. When they fill the search and leave fewer earlier passages than
-the count asks for, the search runs once more without them, and the receipt's
-`past_search` says how that ended: `prepared`, `timeout` or `unavailable`.
+The turns of the conversation being held are not recalled into it while the model
+still has them; a turn that has left its window can be. When they fill the search
+and leave fewer earlier passages than the count asks for, the search runs once more
+without them, and the receipt's `past_search` says how that ended: `prepared`,
+`partial` (it ran out of places or time before enough were found), `weak` (no earlier
+passage was strong enough to show), `timeout` or `unavailable`. That search reads 200
+candidates from each index, and 1000 when those were not enough, as on a store that
+cannot filter by conversation; `SCONE_RECALL_CANDIDATES`, when set, replaces both.
+Each search writes its own recall event.
+
+Feedback on a recalled passage names the recall that returned it: the one under its chunk ID
+in the receipt's `found_by_recall` when it is there, and `recall_event_id` otherwise.
+A turn that `SCONE_CONVERSATIONS_SESSION_TURNS` added beside a recalled one was
+returned by no recall, and feedback on it is refused.
 
 Whichever bound is met first ends the block. Short records, such as chat
 turns, meet the passage count long before the bytes, so raising the count

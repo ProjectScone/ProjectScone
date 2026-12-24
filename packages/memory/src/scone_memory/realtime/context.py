@@ -10,6 +10,7 @@ import logging
 import time
 from dataclasses import replace
 from uuid import uuid4
+from collections import Counter
 from collections.abc import Callable, Mapping
 from typing import NotRequired, TYPE_CHECKING, TypedDict, cast
 
@@ -21,8 +22,10 @@ from ..memory.directives import (DEFAULT_BLOCK_BYTES, MAX_BLOCK_BYTES, MAX_BLOCK
                                  standing_directives)
 from ..memory.engine import MemoryEngine, check_space
 from ..retrieval.recall_scope import RecallScope, outside_session
+from ..retrieval.reranking import MAX_CANDIDATE_LIMIT
 from ..retrieval.adaptive import GRAPH_REASONS, AdaptiveRetriever
 from ..retrieval.conversation_plan import ConversationPlan, overview_evidence, plan_conversation_retrieval
+from ..retrieval.fusion import PER_EPISODE_CAP
 from ..retrieval.followup import MODES as FOLLOWUP_MODES, REWRITE_TIMEOUT_S, Followup, fused, plan_followup
 from ..retrieval.listwise import ListwiseReranker
 from ..retrieval.person_turns import PERSON, PersonTurns, add_person_turns
@@ -38,6 +41,8 @@ from ..retrieval.path_evidence import ordered_evidence_paths, path_records
 from ..retrieval.reading_order import READING_ORDERS, ReadingOrder, arranged
 from ..retrieval.session_turns import MAX_RADIUS as MAX_SESSION_TURNS, SessionTurns, add_session_turns
 from .passage_windows import PassageWindows, passage_windows
+
+PAST_SEARCH_DEPTH = 200
 
 _PROFILE_PREFIX = (
     "Scone standing claims: what this space's ledger holds now about its subject, shown on every turn "
@@ -104,6 +109,14 @@ def _source(item: RecallItem) -> dict[str, object]:
         if field in item.metadata:
             candidate[field] = item.metadata[field]
     return candidate
+
+
+def _note_event(found_by: dict[int, int], recalled: RecallResult) -> None:
+    """Record which recall event returned each passage; the first to return one keeps it."""
+    if recalled.event_id is None:
+        return
+    for item in recalled.items:
+        found_by.setdefault(item.chunk_id, recalled.event_id)
 
 
 def _source_block(sources: list[dict[str, object]], coverage: dict[str, object],
@@ -225,6 +238,7 @@ class ContextReceipt(TypedDict):
     followup: NotRequired[dict[str, object]]
     person_turns: NotRequired[dict[str, object]]
     past_search: NotRequired[str]
+    found_by_recall: NotRequired[dict[str, int]]
     #: "skipped" on a search turn whose engine reranks listwise with a model:
     #: the turn kept fused order rather than wait seconds per model call.
     listwise_rerank: NotRequired[str]
@@ -408,43 +422,88 @@ class MemoryContext:
     def _excluded(self, item, admit: frozenset[str]) -> bool:
         """A same-session item stays out of the context -- the model holds
         the conversation already -- unless its turn has left the window."""
-        same = item.metadata.get("session_id") == self._session_id or item.source == self._session_id
-        return same and item.metadata.get("turn_id") not in admit
+        return self._own(item) and item.metadata.get("turn_id") not in admit
+
+    def _own(self, item: RecallItem) -> bool:
+        return item.metadata.get("session_id") == self._session_id or item.source == self._session_id
 
     def _earlier(self, items: list[RecallItem], latest: str, admit: frozenset[str]) -> list[RecallItem]:
         """``items`` without what packing leaves out: this conversation's own turns and the message itself."""
         return [item for item in items if not self._excluded(item, admit) and item.text.strip() != latest.strip()]
 
+    def _crowded(self, items: list[RecallItem], earlier: list[RecallItem], pool: int) -> bool:
+        """Whether this conversation's own passages may have kept earlier ones out of the search."""
+        return len(earlier) < self._limit and (
+            len(items) >= min(pool, self._memory.candidate_limit or pool) or self._long_reply_among(items))
+
+    def _long_reply_among(self, items: list[RecallItem]) -> bool:
+        """Whether a turn of this conversation came back as ``PER_EPISODE_CAP`` passages, the most one record may."""
+        own = Counter(item.episode_id for item in items if self._own(item))
+        return any(count >= PER_EPISODE_CAP for count in own.values())
+
     async def _search_earlier(self, queries: list[str], latest: str, admit: frozenset[str], rerank: bool,
-                              where: Mapping[str, str]) -> RecallResult:
-        """The passages of every record outside this conversation, however much of it is on the same subject."""
+                              where: Mapping[str, str], found_by: dict[int, int]) -> tuple[RecallResult, bool]:
+        """The passages recalled from outside this conversation, and whether the search ran out of places or time
+        with fewer than ``limit`` of them. ``found_by`` gains the recall event that returned each passage."""
         scope = self._scope.kwargs()
-        found = RecallResult()
-        async with asyncio.timeout(min(self._timeout, 1.0)):
-            for number, query in enumerate(queries):
-                recalled = await self._memory.recall(
-                    self._space, query, rerank=rerank, limit=MAX_LIMIT, where=dict(where), kind=scope["kind"],
-                    source_prefix=scope["source_prefix"], since=scope["since"], until=scope["until"],
-                    conditions=outside_session(self._session_id, admit))
-                found = fused(found, recalled, limit=MAX_LIMIT)[0] if number else recalled
-        return found.model_copy(update={"items": self._earlier(found.items, latest, admit)})
+        configured = self._memory.candidate_limit
+        depths = (configured,) if configured is not None else (PAST_SEARCH_DEPTH, MAX_CANDIDATE_LIMIT)
+        answers: dict[str, RecallResult] = {}
+        lost: set[str] = set()
+        cut = False
+        try:
+            async with asyncio.timeout(min(self._timeout, 1.0)):
+                for query in queries:
+                    for depth in depths:
+                        recalled = await self._memory.recall(
+                            self._space, query, rerank=rerank, limit=MAX_LIMIT, where=dict(where), kind=scope["kind"],
+                            source_prefix=scope["source_prefix"], since=scope["since"], until=scope["until"],
+                            conditions=outside_session(self._session_id, admit), candidate_limit=depth)
+                        _note_event(found_by, recalled)
+                        lost.update(recalled.degraded)
+                        usable = len(self._earlier(recalled.items, latest, admit))
+                        if query not in answers or usable > len(self._earlier(answers[query].items, latest, admit)):
+                            answers[query] = recalled
+                        full = recalled.narrowing is not None and recalled.narrowing.window_exhausted
+                        short = usable < self._limit
+                        if not (short and (full or self._long_reply_among(recalled.items))):
+                            break
+                    else:
+                        cut = True
+        except Exception as error:
+            if not answers:
+                raise
+            logging.getLogger(__name__).warning("past_search.cut", extra={"event": "past_search.cut", "session_id": self._session_id,
+                           "exception_type": type(error).__name__})
+            cut = True
+        found, *others = answers.values()
+        for other in others:
+            found = fused(found, other, limit=MAX_LIMIT)[0]
+        if found.low_confidence and len(answers) < len(set(queries)):
+            return RecallResult(degraded=sorted(lost)), True
+        earlier = self._earlier(found.items, latest, admit)
+        return found.model_copy(update={"items": earlier, "degraded": sorted(lost)}), cut and len(earlier) < self._limit
 
     async def _refilled(self, items: list[RecallItem], queries: list[str], latest: str, admit: frozenset[str],
-                        rerank: bool) -> tuple[list[RecallItem], str]:
-        """``items`` searched for again outside this conversation, and how that search ended."""
+                        rerank: bool, found_by: dict[int, int]) -> tuple[list[RecallItem], str, list[str]]:
+        """``items`` searched for again outside this conversation, how that search ended, and the lanes it lost."""
         try:
-            earlier = await self._search_earlier(queries, latest, admit, rerank, self._scope.kwargs()["where"])
+            earlier, cut = await self._search_earlier(queries, latest, admit, rerank, self._scope.kwargs()["where"], found_by)
         except Exception as error:
             logging.getLogger(__name__).warning("past_search.failed", extra={"event": "past_search.failed", "session_id": self._session_id,
                            "exception_type": type(error).__name__})
-            return items, "timeout" if isinstance(error, TimeoutError) else "unavailable"
-        return max(earlier.items, items, key=len), "prepared"
+            return items, "timeout" if isinstance(error, TimeoutError) else "unavailable", []
+        if earlier.low_confidence:
+            return [], "weak", earlier.degraded
+        return max(earlier.items, items, key=len), "partial" if cut else "prepared", earlier.degraded
 
     async def _beside_the_person(self, items: list[RecallItem], queries: list[str], latest: str, admit: frozenset[str],
-                                 rerank: bool) -> tuple[list[RecallItem], PersonTurns, list[str]]:
+                                 rerank: bool, found_by: dict[int, int]) -> tuple[list[RecallItem], PersonTurns, list[str]]:
         """``items`` interleaved with the person's own turns, what that search did, and the lanes it lost."""
         async def theirs(where: Mapping[str, str] | None, count: int) -> RecallResult:
-            found = await self._search_earlier(queries, latest, admit, rerank, where or {})
+            found, cut = await self._search_earlier(queries, latest, admit, rerank, where or {}, found_by)
+            if cut and not found.items:
+                raise LookupError("the search ran out of places or time before it found one")
             return found.model_copy(update={"items": found.items[:count]})
 
         merged, person = await add_person_turns(RecallResult(items=items), theirs, person_turns=self._person_turns,
@@ -649,6 +708,7 @@ class MemoryContext:
             # receipt says so. Adaptive search never reranks. A scorer still runs.
             rerank = not isinstance(self._memory.reranker, ListwiseReranker)
             pool = min(MAX_LIMIT, self._limit * 4)
+            found_by: dict[int, int] = {}
             async with asyncio.timeout(search_timeout):
                 if plan.mode == "overview":
                     overview = await self._overview(admit)
@@ -670,6 +730,8 @@ class MemoryContext:
                         if followup is not None and followup.query is not None:
                             second = await self._memory.recall(self._space, followup.query, rerank=rerank,
                                                                limit=pool, **self._scope.kwargs())
+                            _note_event(found_by, result)
+                            _note_event(found_by, second)
                             result, facts_dropped = fused(result, second, limit=pool)
                             followup = replace(followup, facts_dropped=facts_dropped)
                             receipt["followup"] = followup.record()  # again: fusion's cut is known only now
@@ -724,6 +786,8 @@ class MemoryContext:
                         coverage.update({"complete_history": False, "context_omitted_count": len(result.items),
                                          "adaptive": adaptive_coverage})
                     items, low_confidence, event_id, degraded = result.items, result.low_confidence, result.event_id, result.degraded
+                    if not found_by:
+                        _note_event(found_by, result)
                     candidate_count = len(items)
                     recalled_facts = result.facts
             sources: list[dict[str, object]] = []
@@ -741,15 +805,16 @@ class MemoryContext:
             if plan.mode == "search" and self._adaptive_retriever is None:
                 queries = [plan.query, *([followup.query] if followup is not None and followup.query is not None else [])]
                 earlier = self._earlier(items, query, admit)
-                if len(items) >= pool and len(earlier) < self._limit and not low_confidence:
+                if not low_confidence and self._crowded(items, earlier, pool):
                     before = {item.chunk_id for item in items}
-                    items, receipt["past_search"] = await self._refilled(earlier, queries, query, admit, rerank)
+                    items, receipt["past_search"], lost = await self._refilled(earlier, queries, query, admit, rerank, found_by)
+                    degraded = [*degraded, *lost]
                     candidate_count += sum(1 for item in items if item.chunk_id not in before)
                 if self._person_turns:
                     person = PersonTurns(self._person_turns, skipped="the ordinary search found only weak evidence")
                     if not low_confidence:
                         items, person, lost = await self._beside_the_person(self._earlier(items, query, admit), queries, query,
-                                                                            admit, rerank)
+                                                                            admit, rerank, found_by)
                         degraded = [*degraded, *lost]
                     candidate_count += person.added
                     person_found = set(person.found_chunk_ids)
@@ -1003,6 +1068,10 @@ class MemoryContext:
                            "degraded": sorted({lane if lane in {"vectors", "text", "person_turns"} else "unknown"
                                                for lane in lanes}),
                            "low_confidence": low_confidence, "claim_count": len(claims), "relation_count": len(relations)})
+            elsewhere = {str(item.chunk_id): found_by[item.chunk_id] for item in selected_items
+                         if event_id is not None and found_by.get(item.chunk_id, event_id) != event_id}
+            if elsewhere:
+                receipt["found_by_recall"] = elsewhere
             receipt["path_count"] = len(paths)
             receipt["path_omitted_count"] = len(candidates) - len(paths)
             if block:

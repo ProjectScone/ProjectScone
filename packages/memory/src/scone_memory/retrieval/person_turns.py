@@ -119,6 +119,9 @@ async def add_person_turns(ordinary: RecallResult, search: Search, *, person_tur
         degraded = sorted({*ordinary.degraded, f"person_turns: {type(error).__name__}: {error}"})
         return (ordinary.model_copy(update={"degraded": degraded}),
                 PersonTurns(person_turns, skipped=f"the person's search failed: {type(error).__name__}"))
+    if theirs.low_confidence:
+        return (ordinary.model_copy(update={"degraded": sorted({*ordinary.degraded, *theirs.degraded})}),
+                PersonTurns(person_turns, skipped="the person's search found only weak evidence"))
     found = theirs.items[:person_turns]
     merged, added = _interleaved(ordinary.items, found)
     degraded = sorted({*ordinary.degraded, *theirs.degraded})
