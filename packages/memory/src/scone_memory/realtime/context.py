@@ -431,6 +431,20 @@ class MemoryContext:
         """``items`` without what packing leaves out: this conversation's own turns and the message itself."""
         return [item for item in items if not self._excluded(item, admit) and item.text.strip() != latest.strip()]
 
+    def _judged(self, recalled: RecallResult, latest: str, admit: frozenset[str]) -> RecallResult:
+        """``recalled`` with ``low_confidence`` judged on what it returned from outside this conversation, when
+        this conversation or a record out of scope may have been its best match."""
+        floor = self._memory.similarity_floor
+        if recalled.low_confidence is not False or floor is None:
+            return recalled
+        earlier = self._earlier(recalled.items, latest, admit)
+        postfiltered = recalled.narrowing is not None and recalled.narrowing.vector_lane == "postfiltered"
+        if len(earlier) == len(recalled.items) and not postfiltered:
+            return recalled
+        known = [item.similarity for item in earlier if item.similarity is not None]
+        low = max(known) < floor if known else None if earlier else True
+        return recalled.model_copy(update={"low_confidence": low})
+
     def _crowded(self, items: list[RecallItem], earlier: list[RecallItem], pool: int) -> bool:
         """Whether this conversation's own passages may have kept earlier ones out of the search."""
         return len(earlier) < self._limit and (
@@ -463,7 +477,7 @@ class MemoryContext:
                         lost.update(recalled.degraded)
                         usable = len(self._earlier(recalled.items, latest, admit))
                         if query not in answers or usable > len(self._earlier(answers[query].items, latest, admit)):
-                            answers[query] = recalled
+                            answers[query] = self._judged(recalled, latest, admit)
                         full = recalled.narrowing is not None and recalled.narrowing.window_exhausted
                         short = usable < self._limit
                         if not (short and (full or self._long_reply_among(recalled.items))):
@@ -485,17 +499,21 @@ class MemoryContext:
         return found.model_copy(update={"items": earlier, "degraded": sorted(lost)}), cut and len(earlier) < self._limit
 
     async def _refilled(self, items: list[RecallItem], queries: list[str], latest: str, admit: frozenset[str],
-                        rerank: bool, found_by: dict[int, int]) -> tuple[list[RecallItem], str, list[str]]:
-        """``items`` searched for again outside this conversation, how that search ended, and the lanes it lost."""
+                        rerank: bool, found_by: dict[int, int],
+                        low_confidence: bool | None) -> tuple[list[RecallItem], str, list[str], bool | None]:
+        """``items`` searched for again outside this conversation, how that search ended, the lanes it lost, and
+        whether what is known of the evidence is weak."""
+        known = low_confidence if items else None
         try:
             earlier, cut = await self._search_earlier(queries, latest, admit, rerank, self._scope.kwargs()["where"], found_by)
         except Exception as error:
             logging.getLogger(__name__).warning("past_search.failed", extra={"event": "past_search.failed", "session_id": self._session_id,
                            "exception_type": type(error).__name__})
-            return items, "timeout" if isinstance(error, TimeoutError) else "unavailable", []
+            return items, "timeout" if isinstance(error, TimeoutError) else "unavailable", [], known
         if earlier.low_confidence:
-            return [], "weak", earlier.degraded
-        return max(earlier.items, items, key=len), "partial" if cut else "prepared", earlier.degraded
+            return [], "weak", earlier.degraded, True
+        return (max(earlier.items, items, key=len), "partial" if cut else "prepared", earlier.degraded,
+                earlier.low_confidence if earlier.items else known)
 
     async def _beside_the_person(self, items: list[RecallItem], queries: list[str], latest: str, admit: frozenset[str],
                                  rerank: bool, found_by: dict[int, int]) -> tuple[list[RecallItem], PersonTurns, list[str]]:
@@ -708,6 +726,7 @@ class MemoryContext:
             # receipt says so. Adaptive search never reranks. A scorer still runs.
             rerank = not isinstance(self._memory.reranker, ListwiseReranker)
             pool = min(MAX_LIMIT, self._limit * 4)
+            weak_at_once: bool | None = None
             found_by: dict[int, int] = {}
             async with asyncio.timeout(search_timeout):
                 if plan.mode == "overview":
@@ -727,11 +746,15 @@ class MemoryContext:
                     if self._adaptive_retriever is None:
                         result = await self._memory.recall(self._space, plan.query, rerank=rerank,
                                                            limit=pool, **self._scope.kwargs())
+                        weak_at_once = result.low_confidence
+                        result = self._judged(result, query, admit)
                         if followup is not None and followup.query is not None:
                             second = await self._memory.recall(self._space, followup.query, rerank=rerank,
                                                                limit=pool, **self._scope.kwargs())
                             _note_event(found_by, result)
                             _note_event(found_by, second)
+                            weak_at_once = weak_at_once and second.low_confidence
+                            second = self._judged(second, query, admit)
                             result, facts_dropped = fused(result, second, limit=pool)
                             followup = replace(followup, facts_dropped=facts_dropped)
                             receipt["followup"] = followup.record()  # again: fusion's cut is known only now
@@ -805,9 +828,10 @@ class MemoryContext:
             if plan.mode == "search" and self._adaptive_retriever is None:
                 queries = [plan.query, *([followup.query] if followup is not None and followup.query is not None else [])]
                 earlier = self._earlier(items, query, admit)
-                if not low_confidence and self._crowded(items, earlier, pool):
+                if not weak_at_once and (self._crowded(items, earlier, pool) or (low_confidence and earlier)):
                     before = {item.chunk_id for item in items}
-                    items, receipt["past_search"], lost = await self._refilled(earlier, queries, query, admit, rerank, found_by)
+                    items, receipt["past_search"], lost, low_confidence = await self._refilled(
+                        earlier, queries, query, admit, rerank, found_by, low_confidence)
                     degraded = [*degraded, *lost]
                     candidate_count += sum(1 for item in items if item.chunk_id not in before)
                 if self._person_turns:

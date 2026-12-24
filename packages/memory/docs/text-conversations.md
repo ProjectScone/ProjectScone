@@ -169,12 +169,13 @@ on `scone serve` and on `scone serve-conversations --model-factory`:
 
 The turns of the conversation being held are not recalled into it while the model
 still has them; a turn that has left its window can be. When they fill the search
-and leave fewer earlier passages than the count asks for, the search runs once more
-without them, and the receipt's `past_search` says how that ended: `prepared`,
-`partial` (it ran out of places or time before enough were found), `weak` (no earlier
-passage was strong enough to show), `timeout` or `unavailable`. That search reads 200
-candidates from each index, and 1000 when those were not enough, as on a store that
-cannot filter by conversation; `SCONE_RECALL_CANDIDATES`, when set, replaces both.
+and leave fewer earlier passages than the count asks for, or `SCONE_SIMILARITY_FLOOR`
+finds the ones they left weak, the search runs once more without them. The receipt's
+`past_search` says how that ended: `prepared`, `partial` (it ran out of places or
+time before enough were found), `weak` (no earlier passage was strong enough to
+show), `timeout` or `unavailable`. That search reads 200 candidates from each index,
+and 1000 when those were not enough, as on a store that cannot filter by
+conversation; `SCONE_RECALL_CANDIDATES`, when set, replaces both.
 Each search writes its own recall event.
 
 Feedback on a recalled passage names the recall that returned it: the one under its chunk ID
