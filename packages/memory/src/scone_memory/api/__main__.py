@@ -214,6 +214,7 @@ def _build_app(settings: Settings, engine, agents: AgentRuntime | None = None, *
                                    answer_review=answer_review, adaptive_retriever=adaptive_retriever, answer_grounder=answer_grounder,
                                    tool_retrieval=conversation_tools, followup=build_followup(settings),
                                    context_options=build_context_options(settings),
+                                   client_time_zones=conversation_tools is None and (scoped is not None or catalog is not None),
                                    semantic_turn=settings.semantic_turn, voice_keypad=settings.voice_keypad,
                                    **build_voice_turns(settings)))
 

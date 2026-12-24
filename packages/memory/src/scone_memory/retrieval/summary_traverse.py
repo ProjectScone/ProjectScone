@@ -502,7 +502,7 @@ async def traverse_summaries(engine: "MemoryEngine", space: str, query: str, *, 
         first_line, last_line, declaration = placed_in_file(held_in, chunk)
         items.append(RecallItem(
             chunk_id=chunk.chunk_id, episode_id=chunk.episode_id, text=chunk.text, score=round(1 / (1 + place), 6),
-            similarity=round(scored.similarity, 6), created_at=chunk.created_at, source=held_in.source,
+            similarity=round(scored.similarity, 6), created_at=chunk.created_at, source=held_in.source, kind=held_in.kind,
             tags=held_in.tags, metadata=dict(held_in.metadata), start=chunk.start, end=chunk.end,
             first_line=first_line, last_line=last_line, declaration=declaration,
             via_tree={"summary_of": held_in.episode_id, "path": [dict(step) for step in scored.candidate.path],

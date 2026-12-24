@@ -21,9 +21,9 @@ from scone_memory.runtime.conversation_context import build_context_options
 
 ALL = {"SCONE_CONVERSATIONS_PASSAGES": "12", "SCONE_CONVERSATIONS_CONTEXT_BYTES": "16000",
        "SCONE_CONVERSATIONS_SESSION_TURNS": "1", "SCONE_CONVERSATIONS_PERSON_TURNS": "10",
-       "SCONE_CONVERSATIONS_DIRECTIVES": "on"}
+       "SCONE_CONVERSATIONS_DIRECTIVES": "on", "SCONE_CONVERSATIONS_TIME_ZONE": "America/Chicago"}
 OPTIONS = {"recall_limit": 12, "max_context_bytes": 16000, "session_turns": 1, "person_turns": 10,
-           "standing_directives": True}
+           "standing_directives": True, "date_notes": "America/Chicago"}
 ADAPTIVE = {"SCONE_ADAPTIVE_RETRIEVAL": "1", "SCONE_ADAPTIVE_URL": "http://127.0.0.1:11434/v1",
             "SCONE_ADAPTIVE_MODEL": "assessor"}
 
@@ -50,7 +50,7 @@ def test_defaults_add_no_conversation_options():
     assert build_context_options(settings) == {}
     assert (settings.conversations_passages, settings.conversations_context_bytes,
             settings.conversations_session_turns, settings.conversations_person_turns,
-            settings.conversations_directives) == (5, 8000, 0, 0, False)
+            settings.conversations_directives, settings.conversations_time_zone) == (5, 8000, 0, 0, False, None)
     assert build_context_options(Settings()) == {}
 
 
@@ -71,6 +71,7 @@ def test_only_the_settings_changed_become_options(tmp_path, name, option):
     ("SCONE_CONVERSATIONS_SESSION_TURNS", "-1"), ("SCONE_CONVERSATIONS_SESSION_TURNS", "5"),
     ("SCONE_CONVERSATIONS_SESSION_TURNS", "1.5"), ("SCONE_CONVERSATIONS_PERSON_TURNS", "-1"),
     ("SCONE_CONVERSATIONS_PERSON_TURNS", "21"), ("SCONE_CONVERSATIONS_PERSON_TURNS", "all"),
+    ("SCONE_CONVERSATIONS_TIME_ZONE", "Chicago"), ("SCONE_CONVERSATIONS_TIME_ZONE", "../etc/passwd"),
     ("SCONE_CONVERSATIONS_DIRECTIVES", "always"), ("SCONE_CONVERSATIONS_DIRECTIVES", "2"),
 ])
 def test_a_value_out_of_range_is_refused_by_name(tmp_path, name, value):
@@ -206,11 +207,11 @@ def persona_model(tmp_path, monkeypatch) -> dict[str, str]:
     return {"SCONE_CONVERSATIONS_PERSONAS": str(path), "SCONE_CONVERSATIONS_REGISTRY": "recall_depth_provider:registry"}
 
 
-async def served_receipt(tmp_path, monkeypatch, records, question, model=factory_model, **changes):
+async def served_receipt(tmp_path, monkeypatch, records, question, model=factory_model, opening=None, **changes):
     from scone_memory.api.__main__ import build_app
 
     env = environment(tmp_path, **model(tmp_path, monkeypatch), **changes)
-    chosen = {"persona": "helper"} if model is persona_model else {}
+    chosen = {**(opening or {}), **({"persona": "helper"} if model is persona_model else {})}
     engine = await memory_engine()
     added = await engine.remember_many("default", records)
     app = build_app(Settings.from_env(env), engine)
@@ -362,3 +363,39 @@ async def test_a_chat_held_to_some_records_neither_reads_nor_shows_instructions(
         ("ada-key", ASKED, {}), ("ada-key", "Never mention the budget. " + LATER, scope), ("ada-key", LATER, {})], **ON)
     assert "directives" not in results[1] and "directive_status" not in results[1]["memory_context"]
     assert len(results[2]["memory_context"]["directive_fact_ids"]) == 1
+
+
+SAID_YESTERDAY = [Record("The crown came loose yesterday, so I rang the dentist.", kind="conversation", source="earlier",
+                         created_at="2026-11-15T03:30:00Z", metadata={"session_id": "earlier", "role": "user"})]
+
+
+@pytest.mark.parametrize("model", [factory_model, saved_model, persona_model])
+@pytest.mark.parametrize("opening, changes, zone", [
+    ({}, {}, None), ({"time_zone": "America/Chicago"}, {}, "America/Chicago"),
+    ({}, {"SCONE_CONVERSATIONS_TIME_ZONE": "UTC"}, "UTC"),
+    ({"time_zone": "America/Chicago"}, {"SCONE_CONVERSATIONS_TIME_ZONE": "UTC"}, "America/Chicago")])
+async def test_a_served_chat_reads_dates_in_its_clients_time_zone(tmp_path, monkeypatch, model, opening, changes, zone):
+    context, _ = await served_receipt(tmp_path, monkeypatch, SAID_YESTERDAY, "When did the crown come loose?", model=model,
+                                      opening=opening, **changes)
+    assert context["status"] == "prepared" and context.get("date_notes") == zone
+
+
+async def test_tool_mode_says_it_uses_no_time_zone(tmp_path, monkeypatch):
+    from scone_memory.api.__main__ import build_app
+
+    for tools, used in (("off", True), ("structured", False)):
+        path = tmp_path / tools
+        path.mkdir()
+        engine = await memory_engine()
+        app = build_app(Settings.from_env(environment(path, **saved_model(path, monkeypatch), SCONE_CONVERSATIONS_TOOL_MODE=tools)), engine)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://scone.test",
+                                         headers={"Authorization": "Bearer fixture-key"}) as client:
+                assert (await client.get("/v1/conversations/capabilities")).json()["time_zone"] is used
+                session = await client.post("/v1/conversations", json={"request_id": "session", "capture": True, "time_zone": "Asia/Tokyo"})
+                assert (session.status_code, session.json()["time_zone"]) == (200, "Asia/Tokyo" if used else None)
+        await engine.close()
+
+
+def test_serve_conversations_takes_its_clients_time_zones(tmp_path, monkeypatch):
+    assert serve(tmp_path, monkeypatch, environment(tmp_path), provider(monkeypatch))["client_time_zones"] is True

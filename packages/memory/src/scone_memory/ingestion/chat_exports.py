@@ -38,13 +38,12 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timezone, tzinfo
 from pathlib import PurePath, PurePosixPath
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.errors import InvalidInput
-from ..core.timeutil import format_rfc3339, parse_rfc3339
+from ..core.timeutil import format_rfc3339, named_zone, parse_rfc3339
 from ..core.validation import MAX_METADATA_KEYS, check_space, normalise_metadata
 from .formats.types import DocumentLimits
 from .records import Record
@@ -153,15 +152,7 @@ def _zone(name: Optional[str]) -> tuple[tzinfo, str]:
     receipt: an IANA name, a fixed offset like `+02:00`, or UTC assumed."""
     if name is None:
         return timezone.utc, 'UTC (assumed)'
-    offset = re.fullmatch(r'([+-])(\d\d):(\d\d)', name)
-    if offset:
-        sign, hours, minutes = offset.groups()
-        delta = timedelta(hours=int(hours), minutes=int(minutes))
-        return timezone(-delta if sign == '-' else delta), name
-    try:
-        return ZoneInfo(name), name
-    except (ZoneInfoNotFoundError, ValueError):
-        raise InvalidInput(f'unknown time zone {name!r}: give an IANA name like Europe/Berlin or an offset like +02:00') from None
+    return named_zone(name), name
 
 
 def _instant(local: datetime, zone: tzinfo) -> str:

@@ -136,7 +136,7 @@ async def overview(
                     items.append(RecallItem(
                         chunk_id=chunk.chunk_id, episode_id=episode.episode_id, text=chunk.text,
                         score=1.0, lanes={"overview": len(items) + 1}, created_at=episode.created_at,
-                        source=episode.source, tags=episode.tags, metadata=dict(episode.metadata),
+                        source=episode.source, kind=episode.kind, tags=episode.tags, metadata=dict(episode.metadata),
                     ))
             if len(items) == limit:
                 more = index + 1 < len(batch) or len(batch) >= requested

@@ -9,6 +9,7 @@ import re
 import logging
 import time
 from dataclasses import replace
+from datetime import tzinfo
 from uuid import uuid4
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -24,6 +25,7 @@ from ..memory.engine import MemoryEngine, check_space
 from ..retrieval.recall_scope import RecallScope, outside_session
 from ..retrieval.reranking import MAX_CANDIDATE_LIMIT
 from ..retrieval.adaptive import GRAPH_REASONS, AdaptiveRetriever
+from ..retrieval.dates import said_note
 from ..retrieval.conversation_plan import ConversationPlan, overview_evidence, plan_conversation_retrieval
 from ..retrieval.fusion import PER_EPISODE_CAP
 from ..retrieval.followup import MODES as FOLLOWUP_MODES, REWRITE_TIMEOUT_S, Followup, fused, plan_followup
@@ -33,6 +35,7 @@ from ..providers.llm import ChatModel
 from ..retrieval.overview import OverviewResult
 from ..core.models import Fact, RecallItem, RecallResult
 from ..core.ports import TextFilter
+from ..core.timeutil import named_zone
 from ..core.validation import MAX_LIMIT
 from ..retrieval.evidence_graph import MAX_CHUNKS, MAX_FACTS, MAX_LINKS, QueryEvidenceGraph, build_query_evidence_graph
 from ..retrieval.evidence_records import EvidenceRecord, EvidenceRecords, canonical_evidence, fingerprint, restrict_graph
@@ -102,12 +105,15 @@ def _conversation_only(query: str, messages: list[dict[str, object]]) -> bool:
     return has_history and _CURRENT_CHAT_RECAP.fullmatch(normalized) is not None
 
 
-def _source(item: RecallItem) -> dict[str, object]:
+def _source(item: RecallItem, zone: tzinfo | None = None) -> dict[str, object]:
     candidate: dict[str, object] = dict(episode_id=item.episode_id, chunk_id=item.chunk_id,
         text=item.text, source=item.source, created_at=item.created_at)
     for field in ("project", "role"):
         if field in item.metadata:
             candidate[field] = item.metadata[field]
+    note = said_note(item.text, created_at=item.created_at, zone=zone) if zone is not None and item.kind == "conversation" else None
+    if note is not None:
+        candidate["dates"] = note
     return candidate
 
 
@@ -186,6 +192,7 @@ class ContextReceipt(TypedDict):
     evidence_revision: NotRequired[int]
     evidence_graph_stale: NotRequired[bool]
     evidence_fingerprints: NotRequired[dict[str, str]]
+    date_notes: NotRequired[str]
     claim_fingerprints: NotRequired[dict[str, str]]
     relation_fingerprints: NotRequired[dict[str, str]]
     claim_count: NotRequired[int]
@@ -290,6 +297,11 @@ class MemoryContext:
     own before every turn, bounded by ``directive_limit`` and
     ``max_directive_bytes``. Recording them is the conversation's job. The
     block reads the whole space, so it refuses a recall scope.
+    ``date_notes`` names the time zone the person speaks in. Beside each
+    recalled conversation message that says "yesterday" or "last month" the
+    model is then given the day it was said there and the days it meant
+    (``retrieval.dates``). The message is unchanged, and a document, dated by
+    its import, has no note.
     """
 
     def __init__(self, memory: MemoryEngine, space: str, session_id: str, *, where: Mapping[str, str] | None = None,
@@ -304,8 +316,10 @@ class MemoryContext:
                  followup_timeout: float = REWRITE_TIMEOUT_S, profile_buckets: "BucketBounds | None" = None,
                  standing_directives: bool = False, directive_limit: int = MAX_BLOCK_LIMIT,
                  max_directive_bytes: int = DEFAULT_BLOCK_BYTES, person_turns: int = 0,
-                 person_role: str = PERSON) -> None:
+                 person_role: str = PERSON, date_notes: str | None = None) -> None:
         check_space(space)
+        self._date_notes = date_notes
+        self._zone = None if date_notes is None else named_zone(date_notes)
         if type(standing_directives) is not bool:
             raise ValueError("standing_directives must be a boolean")
         if type(directive_limit) is not int or not 1 <= directive_limit <= MAX_BLOCK_LIMIT:
@@ -412,7 +426,7 @@ class MemoryContext:
             for item in overview_evidence(items, limit=len(items)):
                 if self._excluded(item, admit):
                     continue
-                candidate = _source(item)
+                candidate = _source(item, self._zone)
                 if len(_source_block([*usable, candidate], _overview_coverage(considered, has_more)).encode()) <= self._max_bytes:
                     usable.append(candidate)
                 if len(usable) == self._limit:
@@ -897,7 +911,7 @@ class MemoryContext:
                 for item in items:
                     if self._excluded(item, admit) or item.text.strip() == query.strip():
                         continue
-                    candidate = _source(item)
+                    candidate = _source(item, self._zone)
                     if len(_source_block([*provisional_sources, candidate], coverage).encode()) > self._max_bytes:
                         continue
                     provisional_items.append(item)
@@ -997,7 +1011,7 @@ class MemoryContext:
                 # Keep the best verbatim passage first when one fits. Structured
                 # evidence shares the existing byte budget, including JSON overhead.
                 for item in eligible:
-                    candidate = _source(item)
+                    candidate = _source(item, self._zone)
                     text = _source_block([candidate], coverage)
                     if len(text.encode()) <= self._max_bytes:
                         sources.append(candidate)
@@ -1036,7 +1050,7 @@ class MemoryContext:
                 for item in sorted(eligible, key=lambda item: item.chunk_id in beyond_limit):
                     if item in selected_items or (item.chunk_id not in beyond_limit and len(sources) >= self._limit):
                         continue
-                    candidate = _source(item)
+                    candidate = _source(item, self._zone)
                     text = _source_block([*sources, candidate], coverage, claims, relations, paths)
                     if len(text.encode()) <= self._max_bytes:
                         sources.append(candidate)
@@ -1044,14 +1058,14 @@ class MemoryContext:
                 if turns_shown:
                     placed = {item.chunk_id: n for n, item in enumerate(eligible)}
                     selected_items.sort(key=lambda item: placed[item.chunk_id])
-                    sources = [_source(item) for item in selected_items]
+                    sources = [_source(item, self._zone) for item in selected_items]
                 if adaptive_groups:
                     supplied_ids = ({f"chunk:{item.chunk_id}" for item in selected_items}
                                     | {f"fact:{claim['fact_id']}" for claim in claims})
                     omitted_groups = [group for group in adaptive_groups if not set(group).issubset(supplied_ids)]
                     omitted_members = {member for group in omitted_groups for member in group}
                     selected_items = [item for item in selected_items if f"chunk:{item.chunk_id}" not in omitted_members]
-                    sources = [_source(item) for item in selected_items]
+                    sources = [_source(item, self._zone) for item in selected_items]
                     claims = [claim for claim in claims if f"fact:{claim['fact_id']}" not in omitted_members]
                     retained_fact_ids = {claim["fact_id"] for claim in claims if isinstance(claim["fact_id"], int)}
                     relations = [relation for relation in relations
@@ -1111,6 +1125,8 @@ class MemoryContext:
             receipt["path_count"] = len(paths)
             receipt["path_omitted_count"] = len(candidates) - len(paths)
             if block:
+                if self._date_notes is not None:
+                    receipt["date_notes"] = self._date_notes
                 receipt["evidence_fingerprints"] = {
                     str(item.chunk_id): hashlib.sha256(item.text.encode()).hexdigest() for item in selected_items
                 }

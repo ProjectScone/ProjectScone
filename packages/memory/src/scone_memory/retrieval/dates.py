@@ -31,7 +31,7 @@ there.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 import re
 
 from ..core.timeutil import parse_rfc3339
@@ -267,6 +267,15 @@ def relative_dates(text: str, *, said: str | datetime | date) -> tuple[RelativeD
             continue
         found.append(RelativeDate(text[match.start():match.end()], match.start(), days[0], days[1]))
     return tuple(found)
+
+
+def said_note(text: str, *, created_at: str, zone: tzinfo) -> str | None:
+    """``date_note`` for a message stored at ``created_at``, with the day it
+    was said where it was said, which its UTC time may not show. None when
+    the message has no relative date."""
+    day = parse_rfc3339(created_at).astimezone(zone).date()
+    note = date_note(text, said=day)
+    return None if note is None else f"said {describe_days(day, day + timedelta(days=1))}; {note}"
 
 
 def date_note(text: str, *, said: str | datetime | date) -> str | None:

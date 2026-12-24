@@ -17,10 +17,11 @@ from uuid import uuid4
 
 from ..memory.engine import check_space
 from ..core.errors import Conflict, InvalidInput, NotFound
+from ..core.timeutil import named_zone
 from ..retrieval.recall_scope import RecallScope
 
 _APPLICATION_ID = 0x53434A31
-_VERSION = 4
+_VERSION = 5
 _KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 _TRANSITIONS = {
     "created": {"start": "running", "stop": "ended", "fail": "failed", "interrupt": "interrupted"},
@@ -102,6 +103,8 @@ class SessionJournal:
                         # Empty means no persona; rows from before the columns stay unbound.
                         self._db.execute("ALTER TABLE sessions ADD COLUMN persona TEXT NOT NULL DEFAULT ''")
                         self._db.execute("ALTER TABLE sessions ADD COLUMN persona_fingerprint TEXT NOT NULL DEFAULT ''")
+                    if version < 5:
+                        self._db.execute("ALTER TABLE sessions ADD COLUMN time_zone TEXT NOT NULL DEFAULT ''")
                     if version < _VERSION:
                         self._db.execute(f"PRAGMA user_version={_VERSION}")
                 elif app_id or version or objects:
@@ -115,6 +118,7 @@ class SessionJournal:
                         recall_scope TEXT NOT NULL DEFAULT '{}',
                         persona TEXT NOT NULL DEFAULT '',
                         persona_fingerprint TEXT NOT NULL DEFAULT '',
+                        time_zone TEXT NOT NULL DEFAULT '',
                         PRIMARY KEY(space, session_id), UNIQUE(space, create_key))""")
                     self._db.execute("""CREATE TABLE session_events (
                         space TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -173,7 +177,7 @@ class SessionJournal:
         return receipt
 
     def create(self, space: str, request_id: str, mode: str = "text", *, recall_scope=None, persona=None,
-               persona_fingerprint=None) -> dict:
+               persona_fingerprint=None, time_zone=None) -> dict:
         check_space(space)
         _key(request_id)
         if mode not in ("text", "voice"):
@@ -183,19 +187,22 @@ class SessionJournal:
         if persona_fingerprint is not None and (persona is None or not isinstance(persona_fingerprint, str)
                                                 or not re.fullmatch(r"[0-9a-f]{16}", persona_fingerprint)):
             raise InvalidInput("persona_fingerprint must accompany a persona as 16 hex characters")
+        if time_zone is not None:
+            named_zone(time_zone)
         scope = RecallScope.from_mapping(recall_scope).as_dict()
         # Preserve replay signatures from pre-scope journals for empty scopes;
         # a persona always signs with the scope so the two never read alike.
         parts = ["create", mode, scope] if scope else ["create", mode]
-        signature = json.dumps([*parts, persona] if persona else parts, sort_keys=True)
+        signature = json.dumps([*parts, *([persona] if persona else []), *([{"time_zone": time_zone}] if time_zone else [])],
+                               sort_keys=True)
         with self._transaction():
             found = self._db.execute("SELECT session_id FROM sessions WHERE space=? AND create_key=?", (space, request_id)).fetchone()
             if found is not None:
                 return self._event(space, found["session_id"], request_id, signature)
             sid, now = uuid4().hex, _now()
-            self._db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            self._db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                              (space, sid, request_id, mode, "created", 1, now, now, json.dumps(scope, sort_keys=True),
-                              persona or "", persona_fingerprint or ""))
+                              persona or "", persona_fingerprint or "", time_zone or ""))
             return self._append(space, sid, 1, request_id, signature, "create", None, "created", now)
 
     def created(self, space: str, request_id: str) -> str | None:
@@ -213,6 +220,7 @@ class SessionJournal:
         found["recall_scope"] = json.loads(found["recall_scope"])
         found["persona"] = found["persona"] or None
         found["persona_fingerprint"] = found["persona_fingerprint"] or None
+        found["time_zone"] = found["time_zone"] or None
         return found
 
     def sessions(self, space: str, after: str = "", limit: int = 100) -> dict:
@@ -221,7 +229,7 @@ class SessionJournal:
             _key(after)
         _integer(limit, 1, 200)
         rows = self._db.execute(
-            "SELECT space, session_id, mode, state, revision, created_at, updated_at, recall_scope, persona, persona_fingerprint "
+            "SELECT space, session_id, mode, state, revision, created_at, updated_at, recall_scope, persona, persona_fingerprint, time_zone "
             "FROM sessions WHERE space=? AND session_id>? ORDER BY session_id LIMIT ?",
             (space, after, limit + 1),
         ).fetchall()
@@ -230,6 +238,7 @@ class SessionJournal:
             item["recall_scope"] = json.loads(item["recall_scope"])
             item["persona"] = item["persona"] or None
             item["persona_fingerprint"] = item["persona_fingerprint"] or None
+            item["time_zone"] = item["time_zone"] or None
         return {"items": items, "next_after": items[-1]["session_id"] if items else after,
                 "has_more": len(rows) > limit}
 

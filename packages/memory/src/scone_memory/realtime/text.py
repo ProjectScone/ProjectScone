@@ -212,7 +212,7 @@ class TextConversation:
                  profile_buckets: "BucketBounds | None" = None,
                  deferred_capture: "DeferredTextCapture | None" = None,
                  standing_directives: bool = False, directive_limit: int = MAX_BLOCK_LIMIT,
-                 max_directive_bytes: int = DEFAULT_BLOCK_BYTES):
+                 max_directive_bytes: int = DEFAULT_BLOCK_BYTES, date_notes: str | None = None):
         check_space(space)
         if deferred_capture is not None:
             from .deferred_capture import DeferredTextCapture
@@ -253,6 +253,8 @@ class TextConversation:
             raise ValueError("recall_limit and max_context_bytes are for ordinary search; tool mode chooses what it reads")
         if tool_model_factory is not None and person_turns != 0:
             raise ValueError("person_turns is for ordinary search; tool mode chooses what it reads")
+        if tool_model_factory is not None and date_notes is not None:
+            raise ValueError("date_notes is for ordinary search; tool mode chooses what it reads")
         if tool_model_factory is not None and session_turns != 0:
             raise ValueError("session_turns is for ordinary search; tool mode chooses what it reads")
         if type(tool_compute) is not bool or (tool_compute and tool_model_factory is None):
@@ -346,7 +348,7 @@ class TextConversation:
                                       followup_queries=followup_queries, followup_model=followup_model,
                                       followup_timeout=followup_timeout, profile_buckets=profile_buckets,
                                       standing_directives=standing_directives, directive_limit=directive_limit,
-                                      max_directive_bytes=max_directive_bytes)
+                                      max_directive_bytes=max_directive_bytes, date_notes=date_notes)
         self._standing_directives: bool = standing_directives
         self._directive_timeout: float = float(recall_timeout)
         self._timeout, self._max_reply, self._max_history = turn_timeout, max_reply_bytes, max_history_bytes

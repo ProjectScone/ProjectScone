@@ -136,7 +136,7 @@ def main(settings: Settings, *, journal: str, model_factory: str | None = None) 
             app = create_conversation_app(engine, settings.keys, path, None,
                                           scoped_runtime_factory=scoped, deferred_capture=deferred_capture, dictation=dictation,
                                           public_text_streaming=scoped is not None, text_resumption=scoped is not None, followup=followup,
-                                          context_options=context_options)
+                                          context_options=context_options, client_time_zones=scoped is not None)
             server = create_server(app, host=settings.host, port=settings.port)
             await server.serve()
             if not server.started:

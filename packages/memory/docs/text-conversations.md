@@ -158,7 +158,7 @@ person said is often one short sentence among long replies on the same subject,
 and the replies outrank it. Records with no such role add nothing, and in a
 conversation between two people, where one of them is recorded as `user`, it
 favours that one. Served text conversations take the four from the environment,
-with `standing_directives` (below), on `scone serve` and on
+with `standing_directives` and `date_notes` (below), on `scone serve` and on
 `scone serve-conversations --model-factory`:
 
 | Setting | Default | Range |
@@ -168,6 +168,7 @@ with `standing_directives` (below), on `scone serve` and on
 | `SCONE_CONVERSATIONS_SESSION_TURNS` | 0 | 0..4 |
 | `SCONE_CONVERSATIONS_PERSON_TURNS` | 0 | 0..20 |
 | `SCONE_CONVERSATIONS_DIRECTIVES` | 0 | 0 or 1 |
+| `SCONE_CONVERSATIONS_TIME_ZONE` | unset | an IANA name or an offset like `+02:00` |
 
 The turns of the conversation being held are not recalled into it while the model
 still has them; a turn that has left its window can be. When they fill the search
@@ -192,12 +193,30 @@ better for every question: where recalled statements contradict each other, a
 model given more of them may answer from one side without saying so. Compare
 settings on your own questions before raising them.
 
-All five need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
+All six need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
 serving refuses them, and voice sessions and `POST /v1/openai/chat/completions`
 do not take them. Adaptive retrieval refuses session and person turns, and its own
 `SCONE_ADAPTIVE_MAX_EVIDENCE_BYTES` still bounds what it selects. Answer grounding
 refuses more than 32000 context bytes, because its check also reads the question
 and the recent history.
+
+`TextConversation(..., date_notes="America/Chicago")` works out what "yesterday" or
+"last month" meant in a recalled message. Models often get that wrong, and the stored
+time is UTC, so an evening message can carry the next day's date. Beside such a message
+the model is given the day it was said there and the days it meant:
+`"dates": "said Saturday 14 November 2026; \"yesterday\" = Friday 13 November 2026"`.
+The message itself is unchanged, and the receipt's `date_notes` names the zone.
+
+- A chat app need not ask the person. It sends `time_zone` when it opens the
+  conversation, in a browser
+  `Intl.DateTimeFormat().resolvedOptions().timeZone`, and that zone holds for the
+  conversation. `SCONE_CONVERSATIONS_TIME_ZONE` covers clients that send none. With
+  neither, there are no notes.
+- One zone reads every recalled message, including those the person wrote while
+  travelling and those imported from a chat kept elsewhere.
+- Only conversation messages have notes. A document is dated by its import.
+- "Last week", "two weeks ago" and a bare "on Friday" are left alone, since they do not
+  say which days they mean.
 
 `TextConversation(..., standing_directives=True)`, or `SCONE_CONVERSATIONS_DIRECTIVES=1`
 on a server, carries what a person asked of every answer. "Always use APA style when

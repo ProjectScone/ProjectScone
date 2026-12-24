@@ -382,6 +382,7 @@ class Settings:
     conversations_session_turns: int = 0
     conversations_person_turns: int = 0
     conversations_directives: bool = False
+    conversations_time_zone: Optional[str] = None
     # A persona catalog (JSON array of Persona documents) needs a registry
     # (trusted module:callable returning a ProviderRegistry) to bind it.
     conversations_personas: Optional[str] = None
@@ -781,6 +782,7 @@ class Settings:
             conversations_person_turns=_environment_integer("SCONE_CONVERSATIONS_PERSON_TURNS",
                                                             env.get("SCONE_CONVERSATIONS_PERSON_TURNS") or "0"),
             conversations_directives=parse_flag("SCONE_CONVERSATIONS_DIRECTIVES", env.get("SCONE_CONVERSATIONS_DIRECTIVES")),
+            conversations_time_zone=env.get("SCONE_CONVERSATIONS_TIME_ZONE") or None,
             conversations_personas=env.get("SCONE_CONVERSATIONS_PERSONAS") or None,
             conversations_registry=env.get("SCONE_CONVERSATIONS_REGISTRY") or None,
             answer_review_policy=env.get("SCONE_ANSWER_REVIEW_POLICY", "off"),

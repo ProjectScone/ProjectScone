@@ -141,6 +141,7 @@ class _Source(BaseModel):
     created_at: str
     project: object = None
     role: object = None
+    dates: str | None = None
 
 
 class _Claim(BaseModel):
