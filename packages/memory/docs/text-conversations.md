@@ -241,9 +241,15 @@ with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
   replies, documents, tool results and claims written straight to the ledger are not shown
   as directives. Text pasted into a message counts as the person's own, except fenced code
   and lines quoted with `>`.
-- Forgetting the turn, or deleting its conversation, excludes the claim, whatever the
-  forget was told to do with other claims, unless another stored turn says the same.
-  Excluding the claim also takes it out of the block.
+- Each is dated by the last stored turn that says it, so going back to an earlier
+  instruction makes it the later one.
+- Forgetting that turn, or deleting its conversation, takes the directive out of the block
+  and the profile, unless another stored turn says the same. Saying it again brings it
+  back. The claim itself stays in the ledger as other claims do; forgetting with
+  `with_claims=exclude` takes it out of recall. A claim excluded that way, or by you,
+  stays out however often it is said again, until you include it.
+- Of two turns with the same sentence and the same recorded time, only the first is
+  remembered as having said it.
 - A turn read for directives is still read for facts when claims are distilled.
 
 `MemoryContext(..., neighbor_chunks=1)` and

@@ -796,8 +796,6 @@ def receipt_line(r) -> str:
                   f"{len(r.claims_kept_not_in_ledger)} left for review, {len(r.claims_already_excluded)} already excluded; links stand")
     else:
         cited += " and stand"
-        if r.claims_excluded:
-            cited += f" except {len(r.claims_excluded)} standing directive(s), excluded"
     return f"{r.chunks} chunk(s), {len(r.attachments_released)} attachment(s) released, {len(r.attachments_kept)} kept, " + cited
 
 

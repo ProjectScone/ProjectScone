@@ -11,6 +11,7 @@ import pytest
 
 from scone_memory.api.conversations import create_conversation_app
 from scone_memory.core.errors import NotFound
+from scone_memory.memory.catalog import ProfilePolicy
 from scone_memory.realtime.session_journal import SessionJournal
 from scone_memory.realtime.text import TextConversation
 from ..api.test_conversations_api import client_for, configured, create, engine  # noqa: F401
@@ -167,3 +168,49 @@ async def test_deleting_a_conversation_takes_the_instructions_given_in_it(engine
         second = await create(client, "new-2")
         await spoke(client, "/v1/conversations/" + second["session_id"], second["revision"], text="Tell me about my family.")
     assert "family" in str(model.requests[-1]) and "divorce" not in str(model.requests[-1])
+
+
+def directive_app(engine, path, model, **options):
+    return create_conversation_app(engine, {"alpha-key": "alpha"}, path,
+        lambda space, sid: TextConversation(engine, space, sid, lambda: model, standing_directives=True, **options))
+
+
+async def say(client, request_id, text):
+    opened = await create(client, request_id)
+    url = "/v1/conversations/" + opened["session_id"]
+    await spoke(client, url, opened["revision"], text=text)
+    await client.post(url + "/stop", json={"request_id": "stop", "expected_revision": opened["revision"]})
+    return url
+
+
+async def test_an_instruction_from_a_deleted_chat_works_when_it_is_given_again(engine, tmp_path):
+    french, model = "From now on, answer in French.", ScriptedModel("Noted.")
+    async with client_for(directive_app(engine, tmp_path / "sessions.db", model)) as client:
+        for n in (1, 2):
+            url = await say(client, f"said-{n}", french)
+            assert french in str(model.requests[-1][:-1])
+            await say(client, f"after-{n}", "What should I pack for Kyoto?")
+            assert french in str(model.requests[-1])
+            assert (await client.delete(url)).status_code == 204
+            await say(client, f"gone-{n}", "And what should I pack for Osaka?")
+            assert "French" not in str(model.requests[-1])
+
+
+@pytest.mark.parametrize("options", [{}, {"standing_profile": ProfilePolicy()}], ids=["directives", "and-profile"])
+async def test_a_deletion_a_restart_finished_leaves_no_instruction_behind(engine, tmp_path, monkeypatch, options):
+    path, model = tmp_path / "sessions.db", ScriptedModel("Noted.")
+    async with client_for(directive_app(engine, path, model, **options)) as client:
+        url = await say(client, "said", "Never mention my divorce when I ask about family.")
+
+        async def killed(chunk_ids):
+            raise RuntimeError("killed")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(engine.vectors, "delete", killed)
+            with pytest.raises(RuntimeError, match="killed"):
+                await client.delete(url)
+    await engine.recover()
+    async with client_for(directive_app(engine, path, model, **options)) as client:
+        assert (await client.delete(url)).status_code == 204
+        await say(client, "later", "Tell me about my divorce and my family.")
+    assert "Never mention" not in str(model.requests[-1])

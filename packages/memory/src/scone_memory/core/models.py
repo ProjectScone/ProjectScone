@@ -261,8 +261,7 @@ class ForgetReceipt(BaseModel):
     the space still carries it; the claims and links that cited the
     episode stand, with their source ids intact -- unless the forget was
     asked to take the claims with it, and then each claim that cited or
-    affirmed the episode is listed under what happened to it. A standing
-    directive is listed there either way: it goes with its turn."""
+    affirmed the episode is listed under what happened to it."""
 
     episode_id: int
     chunks: int
@@ -277,7 +276,7 @@ class ForgetReceipt(BaseModel):
     #: Set once the deed is done; a preview has none.
     forgotten_at: Optional[str] = None
     #: What happened to the claims that cited or affirmed the episode.
-    #: ``keep``, the default, leaves all but directives. ``exclude`` takes
+    #: ``keep``, the default, leaves every one standing. ``exclude`` takes
     #: out of recall each ledger claim no retained source still supports,
     #: with a reason naming the episode and reversibly; the rest are
     #: listed under why they stayed.

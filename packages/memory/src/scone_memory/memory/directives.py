@@ -46,6 +46,15 @@ longer. The block holds what fits its byte and count bounds, newest first,
 and says how many it left out. Every bound that bit is a count on the
 outcome.
 
+**Said by a stored turn, or not shown.** Forgetting a turn leaves its claims
+in the ledger, directives included, so whether one still speaks for the
+person is read from the turns themselves each time: some turn of theirs that
+is still stored has to say that sentence, and the last one that does dates
+it. A claim no such turn says is not in the block, nor in the profile
+(``still_said``). Nothing is marked when a turn is forgotten, so
+an interrupted forget leaves nothing half marked, saying it again brings it
+back, and an exclusion is always a person's own.
+
 **Idempotent.** A directive is placed like any claim: the same sentence from
 the same turn restates the fact already held and writes nothing. Both
 predicates hold many values (``core.extracted``): a second preference is not
@@ -54,14 +63,17 @@ a change of mind about the first.
 
 from __future__ import annotations
 
+import heapq
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING, Literal, Optional
 
 from ..core.affirmations import affirmation_store
 from ..core.errors import InvalidInput, NotFound
+from ..core.timeutil import parse_rfc3339
 from ..core.validation import check_space, normalise_term
 
 if TYPE_CHECKING:
@@ -70,8 +82,7 @@ if TYPE_CHECKING:
 
 __all__ = ["DIRECTIVE_PREFIX", "INSTRUCTS", "PREFERS", "Directive", "DirectiveBlock", "DirectiveOutcome",
            "StoredDirectives", "StoredTurns", "find_directives", "is_directive", "is_person_turn", "read_stored_turns",
-           "record_directives",
-           "standing_directives"]
+           "record_directives", "still_said", "standing_directives"]
 
 DirectiveKind = Literal["instruction", "preference"]
 
@@ -151,7 +162,8 @@ _PREFERENCE = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\bI\s+(?:really\s+|generally\s+|usually\s+|strongly\s+|much\s+|also\s+|still\s+)?(?:prefer|favou?r)\b",
     rf"\bI(?:{_APOSTROPHE}d|\s+would)\s+(?:much\s+|really\s+|still\s+)?(?:prefer|rather)\b",
     r"\bmy\s+(?:preference|preferred)\b",
-    r"\bI\s+(?:really\s+|much\s+)?(?:like|love|enjoy)\b[^.?!]*\b(?:better|more than|rather than|instead of)\b",
+    r"\bI\s+(?:really\s+|much\s+)?(?:like|love|enjoy)\b[^.?!]{0,%d}\b(?:better|more than|rather than|instead of)\b"
+    % MAX_DIRECTIVE_CHARS,
     rf"\bI\s+(?:really\s+)?(?:hate|dislike|can{_APOSTROPHE}?t stand)\b",
     rf"\bI{_APOSTROPHE}?m\s+(?:not\s+)?(?:a\s+)?(?:big\s+|huge\s+)?fan of\b",
 ))
@@ -159,7 +171,7 @@ _CUES: tuple[tuple[DirectiveKind, tuple["re.Pattern[str]", ...]], ...] = (
     ("instruction", _INSTRUCTION), ("preference", _PREFERENCE))
 # A sentence runs to a terminator followed by space or the end, or to a line
 # break; a stop inside "5.3.0" or "config.js" does not end one.
-_SENTENCE = re.compile(r"(?:[^.!?\n]|[.!?]+(?=[^\s.!?]))+[.!?]*")
+_SENTENCE = re.compile(r"(?:[^.!?\n]|(?<![.!?])[.!?]+(?=[^\s.!?]))+[.!?]*")
 _FENCE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _QUOTED_LINE = re.compile(r"^[ \t]*>.*$", re.MULTILINE)
 
@@ -351,31 +363,85 @@ class DirectiveBlock:
     omitted: int
 
 
-def _render(shown: list["Fact"], held: int) -> str:
-    return _payload([{"fact_id": fact.fact_id, "kind": KIND_OF[fact.predicate], "said": fact.valid_from[:10],
-                      "text": fact.object} for fact in shown], held - len(shown))
+@dataclass(frozen=True, order=True)
+class _Saying:
+    """One time a directive was said: when, and the turn that said it."""
+
+    said: str
+    episode_id: int
 
 
-async def _still_said(engine: "MemoryEngine", space: str, fact: "Fact", read: dict[int, set[tuple[str, str]]]) -> bool:
-    """Whether a turn of the person's that ``space`` still holds says what
-    ``fact`` records: the turn it came from, or a later one that said it
-    again. ``read`` keeps what each turn says, so none is read twice."""
-    async def says(episode_id: Optional[int]) -> bool:
-        if episode_id is None:
-            return False
-        if episode_id not in read:
-            episode = await engine.documents.get_episode(space, episode_id)
-            read[episode_id] = set() if episode is None or not is_person_turn(episode) else {
-                (PREDICATES[found.kind], found.text) for found in find_directives(episode.content)}
-        return (fact.predicate, fact.object) in read[episode_id]
+@dataclass(frozen=True)
+class _Newest:
+    """Where a directive stands in a heap that gives the newest first; no
+    two compare equal, since each names its own claim."""
 
-    if await says(fact.source_episode_id):
-        return True
+    said: str
+    fact_id: int
+
+    def __lt__(self, other: "_Newest") -> bool:
+        return (self.said, self.fact_id) > (other.said, other.fact_id)
+
+
+@lru_cache(maxsize=256)
+def _directives_in(text: str) -> frozenset[tuple[str, str]]:
+    return frozenset((PREDICATES[found.kind], found.text) for found in find_directives(text))
+
+
+async def _sayings(engine: "MemoryEngine", space: str, alike: Sequence["Fact"], when: str) -> list[_Saying]:
+    """The turns the ledger names for the claims ``alike`` in every word up
+    to ``when``, latest first: those they came from and those that said it
+    again."""
     store = affirmation_store(engine.documents)
-    for again in await store.affirmations(space, fact.fact_id) if store is not None else ():
-        if await says(again.source_episode_id):
-            return True
-    return False
+    named = [(claim.valid_from, claim.source_episode_id) for claim in alike]
+    if store is not None:
+        for claim in alike:
+            named.extend((again.valid_from, again.source_episode_id)
+                         for again in await store.affirmations(space, claim.fact_id))
+    until = parse_rfc3339(when)
+    return sorted({_Saying(said, episode_id) for said, episode_id in named
+                   if episode_id is not None and parse_rfc3339(said) <= until}, reverse=True)
+
+
+async def _says(engine: "MemoryEngine", space: str, saying: _Saying, fact: "Fact") -> bool:
+    """Whether the turn is still stored, is the person's, and says it."""
+    episode = await engine.documents.get_episode(space, saying.episode_id)
+    return (episode is not None and is_person_turn(episode)
+            and (fact.predicate, fact.object) in _directives_in(episode.content))
+
+
+async def _by_text(engine: "MemoryEngine", space: str, subject: str, predicate: str) -> dict[str, list["Fact"]]:
+    """The ledger's claims of one kind by what they say, closed ones too."""
+    alike: dict[str, list["Fact"]] = {}
+    for fact in await engine.documents.facts_for(space, subject, predicate):
+        if fact.in_ledger:
+            alike.setdefault(fact.object, []).append(fact)
+    return alike
+
+
+async def still_said(engine: "MemoryEngine", space: str, facts: Sequence["Fact"]) -> list["Fact"]:
+    """``facts`` without the directives no stored turn of the person's still
+    says, whoever wrote them. Every other claim is kept as it is."""
+    when = engine.clock()
+    slots: dict[tuple[str, str], dict[str, list["Fact"]]] = {}
+    kept: list["Fact"] = []
+    for fact in facts:
+        if is_directive(fact):
+            slot = (fact.subject, fact.predicate)
+            if slot not in slots:
+                slots[slot] = await _by_text(engine, space, *slot)
+            for saying in await _sayings(engine, space, slots[slot].get(fact.object, ()), when):
+                if await _says(engine, space, saying, fact):
+                    break
+            else:
+                continue
+        kept.append(fact)
+    return kept
+
+
+def _render(shown: Sequence[tuple[_Saying, "Fact"]], held: int) -> str:
+    return _payload([{"fact_id": fact.fact_id, "kind": KIND_OF[fact.predicate], "said": saying.said[:10],
+                      "text": fact.object} for saying, fact in shown], held - len(shown))
 
 
 async def standing_directives(engine: "MemoryEngine", space: str, *, subject: str = SUBJECT,
@@ -383,7 +449,8 @@ async def standing_directives(engine: "MemoryEngine", space: str, *, subject: st
                               at: Optional[str] = None) -> DirectiveBlock:
     """The directives of ``subject`` that hold ``at`` (now by default), as
     one block: the newest that fit ``limit`` and ``max_bytes``, listed
-    oldest first so the later of two conflicting directives reads last.
+    oldest first so the later of two conflicting directives reads last. Each
+    is dated by the last stored turn that says it.
     Excluded and proposed directives are never shown, nor is a claim no
     stored turn of the person's still says, whoever wrote it. Once a bound
     is reached the older turns are not read, and are counted as they stand."""
@@ -394,24 +461,29 @@ async def standing_directives(engine: "MemoryEngine", space: str, *, subject: st
         raise InvalidInput(f"max_bytes must be an integer from {MIN_BLOCK_BYTES} to {MAX_BLOCK_BYTES}")
     key = normalise_term(subject, "subject")
     when = at or engine.clock()
-    holding = [fact for predicate in (INSTRUCTS, PREFERS)
-               for fact in await engine.documents.facts_for(space, key, predicate)
-               if fact.status == "active" and not fact.excluded and fact.holds_at(when)]
-    holding.sort(key=lambda fact: (fact.valid_from, fact.fact_id), reverse=True)
-    kept: list["Fact"] = []
-    held = len(holding)
-    read: dict[int, set[tuple[str, str]]] = {}
-    for fact in holding:
-        if len(kept) == limit:
-            break
-        if not await _still_said(engine, space, fact, read):
-            held -= 1
+    waiting: list[tuple[_Newest, list[_Saying], "Fact"]] = []
+    for predicate in (INSTRUCTS, PREFERS):
+        for alike in (await _by_text(engine, space, key, predicate)).values():
+            for fact in alike:
+                if fact.status == "active" and not fact.excluded and fact.holds_at(when):
+                    if sayings := await _sayings(engine, space, alike, when):
+                        waiting.append((_Newest(sayings[0].said, fact.fact_id), sayings, fact))
+    heapq.heapify(waiting)
+    held = len(waiting)
+    kept: list[tuple[_Saying, "Fact"]] = []
+    while waiting and len(kept) < limit:
+        _, sayings, fact = heapq.heappop(waiting)
+        if not await _says(engine, space, sayings[0], fact):
+            if sayings[1:]:
+                heapq.heappush(waiting, (_Newest(sayings[1].said, fact.fact_id), sayings[1:], fact))
+            else:
+                held -= 1
             continue
-        candidate = sorted([*kept, fact], key=lambda shown: (shown.valid_from, shown.fact_id))
+        candidate = [(sayings[0], fact), *kept]
         if len(_render(candidate, held).encode()) > max_bytes:
             break
         kept = candidate
     return DirectiveBlock(text=_render(kept, held) if kept else "",
-                          fact_ids=tuple(fact.fact_id for fact in kept),
-                          episode_ids=tuple(fact.source_episode_id for fact in kept),
+                          fact_ids=tuple(fact.fact_id for _, fact in kept),
+                          episode_ids=tuple(saying.episode_id for saying, _ in kept),
                           held=held, omitted=held - len(kept))

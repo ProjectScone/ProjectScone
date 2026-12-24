@@ -295,6 +295,25 @@ async def test_a_block_that_is_slow_to_read_says_so_and_leaves_the_claims(engine
     assert receipt["directive_status"] == "timeout" and claimed(request) == {APA}
 
 
+@pytest.mark.parametrize("options", [{}, {"standing_directives": True}, {"structured_paths": True}], ids=["off", "on", "paths"])
+async def test_a_directive_no_stored_turn_says_is_not_background_either(engine, options):
+    """Forgetting a turn leaves its claims, and the claims beside the
+    passages are read by the same model as the block. A claim linked to a
+    directive must not bring it back."""
+    [turn, *_] = await lighthouse(engine, APA, notes=3)
+    [directive] = await directive_facts(engine)
+    kept = await engine.assert_fact("alpha", "lighthouse references", "style", "APA",
+                                    source_episode_id=(await lighthouse(engine, "The lighthouse references use APA."))[0].episode_id,
+                                    quote="lighthouse references use APA")
+    await engine.link_facts("alpha", kept.fact_id, directive.fact_id, "extends")
+    before, _ = await shown(engine, **options)
+    assert "APA style when I ask" in str(before)
+    await engine.forget("alpha", turn.episode_id)
+    after, receipt = await shown(engine, **options)
+    assert receipt["status"] == "prepared" and "APA" in claimed(after)
+    assert "APA style when I ask" not in str(after)
+
+
 class ChoosesDirectives:
     """An assessor that finds only the recorded directive worth keeping."""
 

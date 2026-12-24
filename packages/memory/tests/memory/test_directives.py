@@ -9,6 +9,7 @@ real corpus produced. The rest run the in-process engine.
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -23,6 +24,9 @@ from scone_memory.memory.directives import (DIRECTIVE_PREFIX, INSTRUCTS, MAX_DIR
                                             record_directives, standing_directives)
 
 from scone_memory.runtime.mcp_modules.registry import pending_episodes
+
+FRENCH = "From now on, answer in French."
+
 
 def kinds(text: str) -> list[tuple[str, str]]:
     return [(found.kind, found.text) for found in find_directives(text)]
@@ -110,9 +114,10 @@ async def engine():
     await memory.close()
 
 
-async def turn(engine: MemoryEngine, text: str, role: str = "user", when: str = WHEN, kind: str = "conversation") -> int:
+async def turn(engine: MemoryEngine, text: str, role: str = "user", when: str = WHEN, kind: str = "conversation",
+               key: str | None = None) -> int:
     [added] = await engine.remember_many("s", [Record(text, kind=kind, source="chat", metadata={"role": role},
-                                                      created_at=when)])
+                                                      created_at=when, dedup_key=key)])
     return added.episode_id
 
 
@@ -254,9 +259,20 @@ async def shown(engine: MemoryEngine, **bounds) -> list[str]:
     return [row["text"] for row in block_rows(block.text)["directives"]] if block.text else []
 
 
-async def test_forgetting_the_turn_alone_takes_its_directives_with_it(engine):
-    """The claim is the turn's own sentence, so keeping it would keep the
-    words the person asked to have forgotten."""
+async def rows(engine: MemoryEngine) -> list[tuple[str, str]]:
+    block = await standing_directives(engine, "s")
+    return [(row["said"], row["text"]) for row in block_rows(block.text)["directives"]] if block.text else []
+
+
+async def said(engine: MemoryEngine, text: str, day: int) -> int:
+    episode = await turn(engine, text, when=f"2024-03-{day}T10:00:00Z", key=f"turn-{day}")
+    await record_directives(engine, "s", episode)
+    return episode
+
+
+async def test_forgetting_the_turn_takes_its_directives_out_of_every_block(engine):
+    """The claim stands in the ledger as any claim does, and speaks to no
+    model: not as a directive, nor as background in the profile."""
     kept = await turn(engine, "I prefer brevity.")
     forgotten = await turn(engine, "Never mention my divorce when I ask about family. I live in Lisbon.", when="2024-03-16T10:00:00Z")
     for episode in (kept, forgotten):
@@ -264,11 +280,70 @@ async def test_forgetting_the_turn_alone_takes_its_directives_with_it(engine):
     lisbon = await engine.assert_fact("s", "user", "lives in", "Lisbon", source_episode_id=forgotten, quote="I live in Lisbon.")
     [divorce] = [f.fact_id for f in await engine.facts("s") if f.predicate == INSTRUCTS]
     receipt = await engine.forget("s", forgotten)
-    assert (receipt.claims_policy, receipt.claims_excluded) == ("keep", [divorce])
+    assert (receipt.claims_policy, receipt.claims_excluded) == ("keep", [])
     assert await shown(engine) == ["I prefer brevity."]
-    assert not (await engine.fact("s", lisbon.fact_id)).excluded
-    recalled = await engine.recall("s", "divorce family")
-    assert divorce not in [fact.fact_id for fact in recalled.facts]
+    assert not (await engine.fact("s", divorce)).excluded
+    standing = {fact.fact_id for fact in (await engine.profile("s")).static_facts}
+    assert lisbon.fact_id in standing and divorce not in standing
+
+
+@pytest.mark.parametrize("policy", ["keep", "exclude"])
+async def test_said_again_after_its_turn_was_forgotten_it_holds_again(engine, policy):
+    first = await said(engine, FRENCH, 15)
+    await engine.forget("s", first)
+    assert await rows(engine) == []
+    again = await said(engine, FRENCH, 16)
+    assert await rows(engine) == [("2024-03-16", FRENCH)]
+    assert (await standing_directives(engine, "s")).episode_ids == (again,)
+    await engine.forget("s", again, with_claims=policy)
+    assert await rows(engine) == []
+
+
+async def test_a_directive_a_person_excluded_stays_out_when_it_is_said_again(engine):
+    await said(engine, FRENCH, 15)
+    [fact] = await engine.facts("s")
+    await engine.exclude("s", fact.fact_id, "not wanted")
+    await said(engine, FRENCH, 16)
+    assert await rows(engine) == []
+
+
+async def test_an_older_turn_read_later_keeps_the_directive_when_the_newer_is_forgotten(engine):
+    older = await turn(engine, FRENCH)
+    newer = await said(engine, FRENCH, 20)
+    await record_directives(engine, "s", older)
+    assert await rows(engine) == [("2024-03-20", FRENCH)]
+    await engine.forget("s", newer)
+    assert await rows(engine) == [("2024-03-15", FRENCH)]
+    assert (await standing_directives(engine, "s")).episode_ids == (older,)
+    await engine.forget("s", older)
+    assert await rows(engine) == []
+
+
+async def test_a_directive_is_dated_by_the_last_time_it_was_said(engine):
+    """The block says to follow the later of two that conflict, so going
+    back to an earlier one has to read as the later."""
+    await said(engine, FRENCH, 15)
+    await said(engine, "From now on, answer in German.", 16)
+    back = await said(engine, FRENCH, 17)
+    assert await rows(engine) == [("2024-03-16", "From now on, answer in German."), ("2024-03-17", FRENCH)]
+    [as_it_was] = [await standing_directives(engine, "s", at="2024-03-16T12:00:00Z")]
+    assert [row["text"] for row in block_rows(as_it_was.text)["directives"]] == [FRENCH, "From now on, answer in German."]
+    await engine.forget("s", back)
+    assert await rows(engine) == [("2024-03-15", FRENCH), ("2024-03-16", "From now on, answer in German.")]
+
+
+@pytest.mark.parametrize("filler", ["." * 19_000, "I like " * 2_700, "?!" * 9_500], ids=["dots", "likes", "marks"])
+def test_no_turn_takes_long_to_read(filler):
+    started = time.process_time()
+    assert kinds("Always keep it short.\n" + filler)[0] == ("instruction", "Always keep it short.")
+    assert time.process_time() - started < 0.5
+
+
+async def test_a_turn_is_read_for_directives_once_not_on_every_later_turn(engine, monkeypatch):
+    await said(engine, FRENCH, 15)
+    await shown(engine)
+    monkeypatch.setattr(directives, "find_directives", lambda text: pytest.fail("read again"))
+    assert await shown(engine) == [FRENCH]
 
 
 async def test_a_directive_said_again_elsewhere_outlives_the_first_saying(engine):

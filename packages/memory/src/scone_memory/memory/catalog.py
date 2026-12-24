@@ -17,7 +17,7 @@ from ..core.errors import InvalidInput
 from ..core.models import Episode, Fact, Status
 from ..core.ports import DocumentStore, SourcePage
 from ..entities.mentions import is_mention
-from .directives import is_directive
+from .directives import is_directive, still_said
 from ..core.validation import (KINDS, STATUSES, check_space, normalise_metadata, normalise_term, normalise_time)
 from .profile_buckets import BucketBounds as BucketBounds, BucketRules as BucketRules, ProfileBuckets, bucketed
 
@@ -187,16 +187,17 @@ async def _one_revision(engine: "MemoryEngine", space: str, limit: int, kept: Pr
     # Newest first, and only as many as restatements will be counted for:
     # each count is a read of its own.
     active.sort(key=lambda fact: (fact.valid_from, fact.fact_id), reverse=True)
+    candidates = await still_said(engine, space, active[:MAX_PROFILE_CANDIDATES])
     said: dict[int, int] = {}
     restated: dict[int, list[str]] = {}
     affirmations = affirmation_store(documents)
-    for fact in active[:MAX_PROFILE_CANDIDATES]:
+    for fact in candidates:
         found = await affirmations.affirmations(space, fact.fact_id) if affirmations else []
         said[fact.fact_id] = len(found)
         restated[fact.fact_id] = [affirmation.valid_from for affirmation in found]
     # Newest first, then stably by how often each was stated again, so the
     # newer of two claims said as often still leads.
-    ranked = sorted(active[:MAX_PROFILE_CANDIDATES],
+    ranked = sorted(candidates,
                     key=lambda fact: (fact.valid_from, fact.fact_id), reverse=True)
     ranked.sort(key=lambda fact: -said[fact.fact_id])
     shown = ranked[:limit]
@@ -213,7 +214,7 @@ async def _one_revision(engine: "MemoryEngine", space: str, limit: int, kept: Pr
             recent=recent,
             coverage={"facts_read": len(read.facts), "reasons": list(read.reasons), "policy": kept.record(),
                       "restatements": {str(fact.fact_id): said[fact.fact_id] for fact in shown},
-                      "candidates": min(len(active), MAX_PROFILE_CANDIDATES), "revision": began},
+                      "candidates": len(candidates), "revision": began},
             buckets=placed,
         ),
         began == ended,

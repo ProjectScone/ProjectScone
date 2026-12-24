@@ -122,9 +122,9 @@ async def test_conditions_that_cannot_be_read_are_refused():
         await read_stored_turns(await memory(said(APA, 3)), "default", conditions={"field": "user"})
 
 
-async def test_forgetting_a_turn_says_its_directive_went_with_it():
-    engine = await memory(said(APA, 3), said("I live in Lisbon.", 4))
+async def test_what_forgetting_a_turn_would_do_is_what_it_does():
+    engine = await memory(said(APA, 3))
     await command(engine, "--apply")
-    turns = {episode.content: episode.episode_id for episode in await engine.documents.recent_episodes("default", 5)}
-    assert "except 1 standing directive(s), excluded" in receipt_line(await engine.forget("default", turns[APA]))
-    assert "directive" not in receipt_line(await engine.forget("default", turns["I live in Lisbon."]))
+    [turn] = await engine.documents.recent_episodes("default", 5)
+    foretold = receipt_line(await engine.impact("default", turn.episode_id))
+    assert receipt_line(await engine.forget("default", turn.episode_id)) == foretold and "1 claim(s)" in foretold
