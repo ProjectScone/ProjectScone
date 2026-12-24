@@ -218,8 +218,14 @@ with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
   conversation with a recall scope neither records directives nor is shown any. The
   command reads the whole space, scoped conversations included, unless `--conditions`
   narrows it by metadata.
-- Assistant replies, documents and tool results are never read for directives.
-- Excluding or forgetting the claim takes it out of the block.
+- A directive is shown only while a stored turn of the person's still says it. Assistant
+  replies, documents, tool results and claims written straight to the ledger are not shown
+  as directives. Text pasted into a message counts as the person's own, except fenced code
+  and lines quoted with `>`.
+- Forgetting the turn, or deleting its conversation, excludes the claim, whatever the
+  forget was told to do with other claims, unless another stored turn says the same.
+  Excluding the claim also takes it out of the block.
+- A turn read for directives is still read for facts when claims are distilled.
 
 `MemoryContext(..., neighbor_chunks=1)` and
 `TextConversation(..., neighbor_chunks=1)` optionally read one stored chunk on

@@ -961,7 +961,9 @@ role still determines whether DELETE is allowed.
   citing facts and links retained. It does not reserve a snapshot against writes.
 - `DELETE /v1/episodes/{id}` removes the source through durable cleanup and
   returns a receipt. Repeating DELETE can finish an interrupted cleanup.
-  The claims and links that cited the source stand and are listed. With
+  The claims and links that cited the source stand and are listed, except a
+  standing directive, a sentence of the forgotten turn itself, which is excluded
+  as below and listed under `claims_excluded`. With
   `?with_claims=exclude` (`forget --with-claims exclude`;
   `await memory.forget(space, id, with_claims="exclude")`) each ledger
   claim that cited or affirmed the source and that no retained source still

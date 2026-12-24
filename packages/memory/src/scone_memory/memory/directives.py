@@ -60,6 +60,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Optional
 
+from ..core.affirmations import affirmation_store
 from ..core.errors import InvalidInput, NotFound
 from ..core.validation import check_space, normalise_term
 
@@ -68,7 +69,8 @@ if TYPE_CHECKING:
     from .engine import MemoryEngine
 
 __all__ = ["DIRECTIVE_PREFIX", "INSTRUCTS", "PREFERS", "Directive", "DirectiveBlock", "DirectiveOutcome",
-           "StoredDirectives", "StoredTurns", "find_directives", "is_person_turn", "read_stored_turns", "record_directives",
+           "StoredDirectives", "StoredTurns", "find_directives", "is_directive", "is_person_turn", "read_stored_turns",
+           "record_directives",
            "standing_directives"]
 
 DirectiveKind = Literal["instruction", "preference"]
@@ -159,6 +161,7 @@ _CUES: tuple[tuple[DirectiveKind, tuple["re.Pattern[str]", ...]], ...] = (
 # break; a stop inside "5.3.0" or "config.js" does not end one.
 _SENTENCE = re.compile(r"(?:[^.!?\n]|[.!?]+(?=[^\s.!?]))+[.!?]*")
 _FENCE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+_QUOTED_LINE = re.compile(r"^[ \t]*>.*$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -187,9 +190,11 @@ def _cue(sentence: str) -> Optional[tuple[DirectiveKind, int]]:
 
 def find_directives(text: str) -> list[Directive]:
     """The explicit directives in a person's text, in order, each once.
-    Reads the first ``MAX_TEXT_CHARS`` characters, and no fenced code."""
+    Reads the first ``MAX_TEXT_CHARS`` characters, no fenced code and no
+    line quoted from someone else with ``>``."""
     # A fence becomes line breaks, so no sentence runs across code.
     read = _FENCE.sub(lambda block: "\n" * len(block.group()), text[:MAX_TEXT_CHARS])
+    read = _QUOTED_LINE.sub(lambda line: "\n" * len(line.group()), read)
     found: list[Directive] = []
     seen: set[str] = set()
     for match in _SENTENCE.finditer(read):
@@ -217,6 +222,12 @@ def find_directives(text: str) -> list[Directive]:
         seen.add(sentence)
         found.append(Directive(kind, start, end, sentence, clipped))
     return found
+
+
+def is_directive(fact: "Fact") -> bool:
+    """Whether a claim was recorded as a standing directive. It quotes one
+    sentence of its turn and says nothing of whether the rest was read."""
+    return fact.predicate in KIND_OF
 
 
 def is_person_turn(episode: "Episode") -> bool:
@@ -345,13 +356,37 @@ def _render(shown: list["Fact"], held: int) -> str:
                       "text": fact.object} for fact in shown], held - len(shown))
 
 
+async def _still_said(engine: "MemoryEngine", space: str, fact: "Fact", read: dict[int, set[tuple[str, str]]]) -> bool:
+    """Whether a turn of the person's that ``space`` still holds says what
+    ``fact`` records: the turn it came from, or a later one that said it
+    again. ``read`` keeps what each turn says, so none is read twice."""
+    async def says(episode_id: Optional[int]) -> bool:
+        if episode_id is None:
+            return False
+        if episode_id not in read:
+            episode = await engine.documents.get_episode(space, episode_id)
+            read[episode_id] = set() if episode is None or not is_person_turn(episode) else {
+                (PREDICATES[found.kind], found.text) for found in find_directives(episode.content)}
+        return (fact.predicate, fact.object) in read[episode_id]
+
+    if await says(fact.source_episode_id):
+        return True
+    store = affirmation_store(engine.documents)
+    for again in await store.affirmations(space, fact.fact_id) if store is not None else ():
+        if await says(again.source_episode_id):
+            return True
+    return False
+
+
 async def standing_directives(engine: "MemoryEngine", space: str, *, subject: str = SUBJECT,
                               limit: int = MAX_BLOCK_LIMIT, max_bytes: int = DEFAULT_BLOCK_BYTES,
                               at: Optional[str] = None) -> DirectiveBlock:
     """The directives of ``subject`` that hold ``at`` (now by default), as
     one block: the newest that fit ``limit`` and ``max_bytes``, listed
     oldest first so the later of two conflicting directives reads last.
-    Excluded and proposed directives are never shown."""
+    Excluded and proposed directives are never shown, nor is a claim no
+    stored turn of the person's still says, whoever wrote it. Once a bound
+    is reached the older turns are not read, and are counted as they stand."""
     check_space(space)
     if type(limit) is not int or not 1 <= limit <= MAX_BLOCK_LIMIT:
         raise InvalidInput(f"limit must be an integer from 1 to {MAX_BLOCK_LIMIT}")
@@ -364,12 +399,19 @@ async def standing_directives(engine: "MemoryEngine", space: str, *, subject: st
                if fact.status == "active" and not fact.excluded and fact.holds_at(when)]
     holding.sort(key=lambda fact: (fact.valid_from, fact.fact_id), reverse=True)
     kept: list["Fact"] = []
-    for fact in holding[:limit]:
+    held = len(holding)
+    read: dict[int, set[tuple[str, str]]] = {}
+    for fact in holding:
+        if len(kept) == limit:
+            break
+        if not await _still_said(engine, space, fact, read):
+            held -= 1
+            continue
         candidate = sorted([*kept, fact], key=lambda shown: (shown.valid_from, shown.fact_id))
-        if len(_render(candidate, len(holding)).encode()) > max_bytes:
+        if len(_render(candidate, held).encode()) > max_bytes:
             break
         kept = candidate
-    return DirectiveBlock(text=_render(kept, len(holding)) if kept else "",
+    return DirectiveBlock(text=_render(kept, held) if kept else "",
                           fact_ids=tuple(fact.fact_id for fact in kept),
                           episode_ids=tuple(fact.source_episode_id for fact in kept),
-                          held=len(holding), omitted=len(holding) - len(kept))
+                          held=held, omitted=held - len(kept))

@@ -17,6 +17,7 @@ from ..core.errors import InvalidInput
 from ..core.models import Episode, Fact, Status
 from ..core.ports import DocumentStore, SourcePage
 from ..entities.mentions import is_mention
+from .directives import is_directive
 from ..core.validation import (KINDS, STATUSES, check_space, normalise_metadata, normalise_term, normalise_time)
 from .profile_buckets import BucketBounds as BucketBounds, BucketRules as BucketRules, ProfileBuckets, bucketed
 
@@ -232,7 +233,7 @@ async def pending_distillation(documents: DocumentStore, space: str) -> int:
     if counts.episodes == 0:
         return 0
     referenced = {f.source_episode_id for f in await documents.list_facts(space, include_closed=True)
-                  if not is_mention(f)}
+                  if not is_mention(f) and not is_directive(f)}
     return sum(1 for e in await documents.recent_episodes(space, counts.episodes) if e.episode_id not in referenced)
 
 

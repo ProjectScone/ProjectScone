@@ -11,7 +11,7 @@ from scone_memory import HashEmbedder, InMemoryDocumentStore, InMemoryVectorInde
 from scone_memory.core.errors import InvalidInput
 from scone_memory.memory.directives import INSTRUCTS, PREFERS, read_stored_turns, record_directives, standing_directives
 from scone_memory.memory.engine import Record
-from scone_memory.runtime.cli import build_parser, run
+from scone_memory.runtime.cli import build_parser, receipt_line, run
 
 APA = "Always use APA style when I ask about references."
 PLAIN = "I prefer plain words."
@@ -120,3 +120,11 @@ async def test_json_gives_the_same_answer():
 async def test_conditions_that_cannot_be_read_are_refused():
     with pytest.raises(InvalidInput):
         await read_stored_turns(await memory(said(APA, 3)), "default", conditions={"field": "user"})
+
+
+async def test_forgetting_a_turn_says_its_directive_went_with_it():
+    engine = await memory(said(APA, 3), said("I live in Lisbon.", 4))
+    await command(engine, "--apply")
+    turns = {episode.content: episode.episode_id for episode in await engine.documents.recent_episodes("default", 5)}
+    assert "except 1 standing directive(s), excluded" in receipt_line(await engine.forget("default", turns[APA]))
+    assert "directive" not in receipt_line(await engine.forget("default", turns["I live in Lisbon."]))

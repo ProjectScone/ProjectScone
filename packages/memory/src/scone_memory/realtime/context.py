@@ -660,7 +660,8 @@ class MemoryContext:
     async def _recall_context(self, messages: list[dict[str, object]], *, admit_turn_ids: frozenset[str] = frozenset(),
                               shown_facts: frozenset[int] = frozenset()) -> tuple[list[dict[str, object]], ContextReceipt]:
         """Recalled evidence for the latest message, its claims without
-        ``shown_facts``, which another block already shows."""
+        ``shown_facts``, which another block already shows, unless an
+        adaptive search chose them as its evidence."""
         started = time.perf_counter()
         admit = frozenset(admit_turn_ids)
         request = copy.deepcopy(messages)
@@ -822,7 +823,8 @@ class MemoryContext:
                     if not found_by:
                         _note_event(found_by, result)
                     candidate_count = len(items)
-                    recalled_facts = [fact for fact in result.facts if fact.fact_id not in shown_facts]
+                    recalled_facts = [fact for fact in result.facts
+                                      if self._adaptive_retriever is not None or fact.fact_id not in shown_facts]
             sources: list[dict[str, object]] = []
             selected_items: list[RecallItem] = []
             references: list[dict[str, int]] = []

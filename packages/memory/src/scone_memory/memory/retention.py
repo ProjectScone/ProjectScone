@@ -21,6 +21,7 @@ from ..core.space_deletion import supports_space_deletion, validate_deletion
 from . import space_cleanup
 from ..core.timeutil import parse_rfc3339
 from ..core.validation import check_space, retention_policy
+from .directives import is_directive
 
 
 @dataclass(frozen=True)
@@ -244,8 +245,9 @@ async def forget(runtime: RetentionRuntime, space: str, episode_id: int,
     """Remove the episode, its chunks and vectors, and release the
     attachments nothing else carries; return the receipt that
     ``impact`` would have shown. Claims and links stand -- unless
-    ``with_claims`` is ``exclude``: then, once the source is gone, each
-    ledger claim that cited or affirmed it and that no retained source
+    ``with_claims`` is ``exclude``, and except for a standing directive,
+    which is a sentence of the turn itself and is always treated as under
+    ``exclude``: then, once the source is gone, each ledger claim that cited or affirmed it and that no retained source
     still supports is excluded from recall with a reason naming the
     episode. A policy, reversible with ``include``, never an erasure:
     the claim keeps its interval, its history and its quote. A claim
@@ -284,8 +286,9 @@ async def forget(runtime: RetentionRuntime, space: str, episode_id: int,
 
 async def _settle_claims(runtime: RetentionRuntime, space: str, episode_id: int, receipt: ForgetReceipt,
                          with_claims: ClaimPolicy) -> ForgetReceipt:
-    """Exclude what the forgotten source alone held up; list the rest and why."""
-    if with_claims != "exclude":
+    """Exclude what the forgotten source alone held up; list the rest and why.
+    Under ``keep`` that is its standing directives only."""
+    if not receipt.facts_citing and not receipt.affirmations_citing and with_claims != "exclude":
         return receipt
     store = affirmation_store(runtime.documents)
     affirmed = await store.space_affirmations(space) if store is not None else []
@@ -296,7 +299,7 @@ async def _settle_claims(runtime: RetentionRuntime, space: str, episode_id: int,
     already: list[int] = []
     for fact_id in sorted(candidates):
         fact = await runtime.documents.get_fact(space, fact_id)
-        if fact is None:
+        if fact is None or (with_claims != "exclude" and not is_directive(fact)):
             continue
         if not fact.in_ledger:
             not_in_ledger.append(fact_id)
@@ -321,7 +324,7 @@ async def _settle_claims(runtime: RetentionRuntime, space: str, episode_id: int,
         await runtime.exclude(space, fact_id, f"source episode {episode_id} forgotten", "forget")
         excluded.append(fact_id)
     return receipt.model_copy(update={
-        "claims_policy": "exclude", "claims_excluded": excluded, "claims_kept_other_support": other_support,
+        "claims_policy": with_claims, "claims_excluded": excluded, "claims_kept_other_support": other_support,
         "claims_kept_not_in_ledger": not_in_ledger, "claims_already_excluded": already,
     })
 

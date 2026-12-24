@@ -9,9 +9,12 @@ import asyncio
 
 import pytest
 
+from scone_memory.api.conversations import create_conversation_app
 from scone_memory.core.errors import NotFound
 from scone_memory.realtime.session_journal import SessionJournal
+from scone_memory.realtime.text import TextConversation
 from ..api.test_conversations_api import client_for, configured, create, engine  # noqa: F401
+from .test_text_conversation import ScriptedModel
 
 
 async def spoke(client, url, revision, request_id="turn-1", text="Juniper"):
@@ -146,3 +149,21 @@ async def test_a_reply_two_conversations_share_is_not_deleted_with_one_of_them(e
 
     with pytest.raises(NotFound):
         await engine.episode("alpha", theirs["result"]["assistant_episode_id"])
+
+
+async def test_deleting_a_conversation_takes_the_instructions_given_in_it(engine, tmp_path):
+    """Nothing said in a deleted chat reaches the next one, not even as an
+    instruction about what to leave out."""
+    model = ScriptedModel("Noted.")
+    app = create_conversation_app(engine, {"alpha-key": "alpha"}, tmp_path / "sessions.db",
+        lambda space, sid: TextConversation(engine, space, sid, lambda: model, standing_directives=True))
+    async with client_for(app) as client:
+        first = await create(client, "new-1")
+        url = "/v1/conversations/" + first["session_id"]
+        await spoke(client, url, first["revision"], text="Never mention my divorce when I ask about family.")
+        assert "divorce" in str(model.requests[-1][:-1])
+        await client.post(url + "/stop", json={"request_id": "stop", "expected_revision": first["revision"]})
+        assert (await client.delete(url)).status_code == 204
+        second = await create(client, "new-2")
+        await spoke(client, "/v1/conversations/" + second["session_id"], second["revision"], text="Tell me about my family.")
+    assert "family" in str(model.requests[-1]) and "divorce" not in str(model.requests[-1])

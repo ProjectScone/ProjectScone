@@ -23,6 +23,7 @@ from scone_memory.memory.engine import Record
 from scone_memory.realtime.context import MemoryContext
 from scone_memory.realtime.deferred_capture import DeferredTextCapture
 from scone_memory.realtime.text import TextConversation
+from scone_memory.retrieval.adaptive import AdaptiveLimits, AdaptiveRetriever, EvidenceDecision
 
 from .test_text_conversation import ScriptedModel
 
@@ -292,3 +293,21 @@ async def test_a_block_that_is_slow_to_read_says_so_and_leaves_the_claims(engine
     monkeypatch.setattr("scone_memory.realtime.context.standing_directives", slow)
     request, receipt = await shown(engine, standing_directives=True)
     assert receipt["directive_status"] == "timeout" and claimed(request) == {APA}
+
+
+class ChoosesDirectives:
+    """An assessor that finds only the recorded directive worth keeping."""
+
+    async def assess(self, question, candidates):
+        return EvidenceDecision(status="sufficient", selected_ids=tuple(
+            candidate.id for candidate in candidates if candidate.id.startswith("fact:")))
+
+
+async def test_a_directive_the_search_chose_as_its_evidence_is_kept(engine):
+    """Left out because the block shows it, the claim would leave no
+    evidence at all, and a grounded conversation would refuse to answer."""
+    await lighthouse(engine, APA)
+    chosen = AdaptiveRetriever(engine, ChoosesDirectives(), limits=AdaptiveLimits(timeout_s=1.0))
+    request, receipt = await shown(engine, standing_directives=True, adaptive_retriever=chosen)
+    assert receipt["status"] == "prepared" and claimed(request) == {APA}
+    assert [row["text"] for row in directive_block(request)["directives"]] == [APA]
