@@ -9,6 +9,8 @@ mechanism that has something to do.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Mapping
 from typing import Optional
 
@@ -189,7 +191,6 @@ async def test_a_context_shows_the_statement_its_ordinary_search_crowded_out_and
     assert "person_turns" not in before
     theirs, after = await MemoryContext(engine, "s", "now", limit=4, person_turns=2).prepare(ASK)
     assert "fourteenth of March" in block(theirs)
-    # Its candidates are four times its limit, so both turns were in them, ranked below the replies.
     assert after["person_turns"] == {"asked": 2, "found": 2, "added": 0, "already_ranked": 2, "skipped": None,
                                      "none_matched": None, "shown": 2}
     shown = {reference["chunk_id"] for reference in after["references"]}
@@ -210,7 +211,6 @@ async def test_a_context_scoped_to_a_role_searches_once_and_says_why():
 
 
 async def test_a_context_over_records_that_name_the_person_otherwise_says_so_and_can_name_them():
-    # LangChain's adapter stores the person's turns as role=human.
     engine = await conversation([
         Record(content=text, kind="conversation", source=str(n), metadata={"role": "human" if role == "user" else "ai"})
         for n, (role, text) in enumerate(TURNS)])
@@ -265,3 +265,150 @@ async def test_a_context_that_reads_an_overview_says_it_searched_no_turns(monkey
 def test_a_context_refuses_person_turns_with_adaptive_retrieval():
     with pytest.raises(ValueError, match="person_turns must be 0 with it"):
         MemoryContext(object(), "s", "now", adaptive_retriever=object(), person_turns=1)  # type: ignore[arg-type]
+
+
+def said_now(text: str) -> Record:
+    return Record(content=text, kind="conversation", source="now", metadata={"role": "user", "session_id": "now"})
+
+
+async def test_what_is_said_in_the_current_conversation_takes_no_place_from_earlier_turns():
+    engine = await conversation()
+    await engine.remember_many("s", [said_now(text) for text in (
+        QUESTION, "When is the launch date again?", "Is the launch date soon?", "Tell me the launch date.")])
+    request, receipt = await MemoryContext(engine, "s", "now", limit=4, person_turns=2).prepare(ASK)
+    assert "fourteenth of March" in block(request)
+    assert receipt["person_turns"]["found"] == 2 and receipt["person_turns"]["shown"] == 2
+
+
+async def test_a_question_asked_before_takes_no_place_either():
+    engine = await conversation()
+    await engine.remember("s", QUESTION, kind="conversation", source="earlier", metadata={"role": "user", "session_id": "earlier"})
+    _, receipt = await MemoryContext(engine, "s", "now", limit=4, person_turns=1).prepare(ASK)
+    assert receipt["person_turns"]["shown"] == 1
+
+
+async def test_a_store_that_names_the_person_otherwise_is_reported_even_when_the_question_is_captured():
+    engine = await conversation([Record(content=text, kind="conversation", source=str(n), metadata={"role": "human"})
+                                 for n, (_, text) in enumerate(TURNS)])
+    await engine.remember_many("s", [said_now(QUESTION)])
+    _, receipt = await MemoryContext(engine, "s", "now", person_turns=2).prepare(ASK)
+    assert receipt["person_turns"]["none_matched"] == "no record in scope was found with role=user"
+
+
+async def test_the_current_conversation_leaves_a_deep_context_its_full_count():
+    engine = await conversation([Record(content=f"Note {n} on the harbour app mentions a launch among many other things.", kind="file", source=str(n))
+                                 for n in range(24)])
+    await engine.remember_many("s", [said_now(f"When is the launch date? {n}") for n in range(8)])
+    _, receipt = await MemoryContext(engine, "s", "now", limit=20).prepare(ASK)
+    assert len(receipt["references"]) == 20
+
+
+async def test_the_persons_turns_are_searched_with_the_follow_up_too():
+    records = [Record(content="The surveyor came out in June for the harbour crane.", kind="conversation", source="stated",
+                      metadata={"role": "user"})]
+    records += [Record(content=f"The harbour crane survey: a harbour crane survey has part {n}.", kind="conversation",
+                       source=f"reply-{n}", metadata={"role": "assistant"}) for n in range(12)]
+    records += [Record(content=f"Since when do we stock item {n}?", kind="conversation", source=f"vague-{n}", metadata={"role": "user"})
+                for n in range(12)]
+    engine = await conversation(records)
+    messages = [{"role": "user", "content": "Tell me about the Harbour Crane Survey."},
+                {"role": "assistant", "content": "It was done."}, {"role": "user", "content": "Since when?"}]
+    plain, _ = await MemoryContext(engine, "s", "now", followup_queries="carry").prepare(messages)
+    assert "in June" not in block(plain), "the fixture must hide the statement from the ordinary context"
+    context = MemoryContext(engine, "s", "now", person_turns=2, followup_queries="carry")
+    request, receipt = await context.prepare(messages)
+    assert "Harbour Crane Survey" in str(receipt["followup"]["query"])
+    assert "in June" in block(request) and receipt["person_turns"]["shown"] == 2
+
+
+async def test_the_second_search_repeats_every_part_of_the_scope(monkeypatch):
+    engine = await conversation()
+    ordinary, asked = engine.recall, []
+
+    async def recall(space, query, **options):
+        asked.append((space, {name: options.get(name) for name in ("where", "kind", "source_prefix", "since", "until")}))
+        return await ordinary(space, query, **options)
+
+    monkeypatch.setattr(engine, "recall", recall)
+    scope = {"where": {"project": "harbour"}, "kind": "conversation", "source_prefix": "notes/",
+             "since": "2026-01-01T00:00:00Z", "until": "2026-12-01T00:00:00Z"}
+    await MemoryContext(engine, "s", "now", person_turns=2, **scope).prepare(ASK)
+    (space, whole), (other_space, theirs) = asked
+    assert space == other_space == "s"
+    assert theirs == {**whole, "where": {"project": "harbour", "role": "user"}}
+    assert all(value is not None for value in whole.values())
+
+
+async def test_weak_evidence_searches_no_turns_and_says_so(monkeypatch):
+    engine = await conversation()
+    ordinary, asked = engine.recall, []
+
+    async def recall(*args, **options):
+        asked.append(options.get("where"))
+        return (await ordinary(*args, **options)).model_copy(update={"low_confidence": True})
+
+    monkeypatch.setattr(engine, "recall", recall)
+    _, receipt = await MemoryContext(engine, "s", "now", person_turns=2).prepare(ASK)
+    assert len(asked) == 1 and receipt["references"] == []
+    assert receipt["person_turns"]["shown"] == 0
+    assert receipt["person_turns"]["skipped"] == "the ordinary search found only weak evidence"
+
+
+@pytest.mark.parametrize("stall", ["waits", "blocks"])
+async def test_a_slow_search_for_the_persons_turns_leaves_the_ordinary_passages(monkeypatch, stall):
+    engine = await conversation()
+    ordinary = engine.recall
+
+    async def recall(*args, **options):
+        if (options.get("where") or {}).get("role") == "user":
+            if stall == "blocks":
+                time.sleep(0.6)
+            await asyncio.sleep(30 if stall == "waits" else 0.01)
+        return await ordinary(*args, **options)
+
+    monkeypatch.setattr(engine, "recall", recall)
+    _, receipt = await MemoryContext(engine, "s", "now", person_turns=5, recall_timeout=0.5).prepare(ASK)
+    assert receipt["status"] == "prepared" and len(receipt["references"]) == 5
+    assert receipt["person_turns"]["skipped"] == "the person's search failed: TimeoutError"
+    assert receipt["degraded"] == ["person_turns"]
+
+
+async def test_the_current_conversation_does_not_push_the_best_ordinary_passage_out():
+    engine = await conversation()
+    _, plain = await MemoryContext(engine, "s", "now", limit=1).prepare(ASK)
+    await engine.remember_many("s", [said_now(text) for text in (
+        QUESTION, "When is the launch date again?", "Is the launch date soon?", "Tell me the launch date.")])
+    _, beside = await MemoryContext(engine, "s", "now", limit=2, person_turns=2).prepare(ASK)
+    assert "past_search" not in beside
+    assert plain["references"][0] in beside["references"]
+
+
+async def test_an_added_turn_that_is_not_shown_is_counted_as_omitted():
+    engine = await conversation([
+        *(Record(content=f"The launch date, the launch date and the launch date: part {n}.", kind="conversation", source=f"reply-{n}",
+                 metadata={"role": "assistant"}) for n in range(8)),
+        *(Record(content=text, kind="conversation", source=str(n), metadata={"role": role}) for n, (role, text) in enumerate(TURNS))])
+    _, plain = await MemoryContext(engine, "s", "now", limit=1).prepare(ASK)
+    _, beside = await MemoryContext(engine, "s", "now", limit=1, person_turns=2).prepare(ASK)
+    assert beside["person_turns"]["added"] == 2
+    assert beside["omitted_count"] == plain["omitted_count"] + 2
+
+
+async def test_the_persons_turns_come_from_the_message_and_the_follow_up_both(monkeypatch):
+    engine = await conversation([
+        Record(content="Since when? Since forever, I say.", kind="conversation", source="vague", metadata={"role": "user"}),
+        Record(content="The surveyor came for the harbour crane.", kind="conversation", source="stated", metadata={"role": "user"}),
+        Record(content="Bread and butter pudding for lunch.", kind="conversation", source="other", metadata={"role": "user"})])
+    messages = [{"role": "user", "content": "Tell me about the Harbour Crane Survey."},
+                {"role": "assistant", "content": "It was done."}, {"role": "user", "content": "Since when?"}]
+    ordinary = engine.recall
+
+    async def recall(space, query, **options):
+        found = await ordinary(space, query, **options)
+        wanted = "vague" if query == "Since when?" else "stated"
+        return found.model_copy(update={"items": [item for item in found.items if item.source == wanted]})
+
+    monkeypatch.setattr(engine, "recall", recall)
+    request, receipt = await MemoryContext(engine, "s", "now", limit=2, person_turns=2, followup_queries="carry").prepare(messages)
+    assert receipt["person_turns"]["found"] == 2
+    assert "Since forever" in block(request) and "surveyor" in block(request)

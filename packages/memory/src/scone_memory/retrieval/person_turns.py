@@ -44,14 +44,10 @@ from ..core.errors import InvalidInput
 from ..core.models import RecallItem, RecallResult
 from ..core.validation import MAX_LIMIT
 
-#: The person's turns one search may add at most.
 MAX_PERSON_TURNS = 50
-#: The metadata field that says whose turn a record is, and the value
-#: that marks the person's, as conversation records carry them.
 ROLE_FIELD = "role"
 PERSON = "user"
 
-#: One recall, given its metadata scope and the number of passages to return.
 Search = Callable[[Optional[Mapping[str, str]], int], Awaitable[RecallResult]]
 
 
@@ -63,12 +59,7 @@ class PersonTurns:
     found: int = 0
     added: int = 0
     skipped: Optional[str] = None
-    #: The person's passages it found, ranked or not, so a caller that
-    #: packs the result can say how many of them it showed.
     found_chunk_ids: tuple[int, ...] = ()
-    #: When the search ran and returned nothing: the field and value it
-    #: searched for, since a store whose records name the person otherwise
-    #: gets nothing added and nothing else says so.
     none_matched: Optional[str] = None
 
     def record(self) -> dict[str, object]:
@@ -124,7 +115,7 @@ async def add_person_turns(ordinary: RecallResult, search: Search, *, person_tur
                                                            f"({role_field}={where[role_field]})"))
     try:
         theirs = await search({**(where or {}), role_field: person}, person_turns)
-    except Exception as error:  # noqa: BLE001 - the ordinary ranking stands, and the failure is said
+    except Exception as error:
         degraded = sorted({*ordinary.degraded, f"person_turns: {type(error).__name__}: {error}"})
         return (ordinary.model_copy(update={"degraded": degraded}),
                 PersonTurns(person_turns, skipped=f"the person's search failed: {type(error).__name__}"))

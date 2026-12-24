@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 from ..memory.directives import (DEFAULT_BLOCK_BYTES, MAX_BLOCK_BYTES, MAX_BLOCK_LIMIT, MIN_BLOCK_BYTES,
                                  standing_directives)
 from ..memory.engine import MemoryEngine, check_space
-from ..retrieval.recall_scope import RecallScope
+from ..retrieval.recall_scope import RecallScope, outside_session
 from ..retrieval.adaptive import GRAPH_REASONS, AdaptiveRetriever
 from ..retrieval.conversation_plan import ConversationPlan, overview_evidence, plan_conversation_retrieval
 from ..retrieval.followup import MODES as FOLLOWUP_MODES, REWRITE_TIMEOUT_S, Followup, fused, plan_followup
@@ -30,6 +30,7 @@ from ..providers.llm import ChatModel
 from ..retrieval.overview import OverviewResult
 from ..core.models import Fact, RecallItem, RecallResult
 from ..core.ports import TextFilter
+from ..core.validation import MAX_LIMIT
 from ..retrieval.evidence_graph import MAX_CHUNKS, MAX_FACTS, MAX_LINKS, QueryEvidenceGraph, build_query_evidence_graph
 from ..retrieval.evidence_records import EvidenceRecord, EvidenceRecords, canonical_evidence, fingerprint, restrict_graph
 from ..retrieval.multihop import MultiHopLimits, MultiHopResult, expand_multihop
@@ -222,11 +223,8 @@ class ContextReceipt(TypedDict):
     #: With follow-up queries on: what the latest message was searched
     #: with beside itself, carried from which message, or why nothing was.
     followup: NotRequired[dict[str, object]]
-    #: With person turns on: what the search over the person's own turns
-    #: asked for, found and added, or why it did not run, which role value
-    #: matched nothing when it found none, and how many of the turns it
-    #: found the context showed.
     person_turns: NotRequired[dict[str, object]]
+    past_search: NotRequired[str]
     #: "skipped" on a search turn whose engine reranks listwise with a model:
     #: the turn kept fused order rather than wait seconds per model call.
     listwise_rerank: NotRequired[str]
@@ -302,8 +300,8 @@ class MemoryContext:
             raise ValueError(f"max_directive_bytes must be an integer from {MIN_BLOCK_BYTES} to {MAX_BLOCK_BYTES}")
         self._standing_directives = standing_directives
         self._directive_limit, self._max_directive_bytes = directive_limit, max_directive_bytes
-        if type(person_turns) is not int or not 0 <= person_turns <= 20:
-            raise ValueError("person_turns must be an integer from 0 to 20")
+        if type(person_turns) is not int or not 0 <= person_turns <= MAX_PASSAGES:
+            raise ValueError(f"person_turns must be an integer from 0 to {MAX_PASSAGES}")
         if adaptive_retriever is not None and person_turns:
             raise ValueError("adaptive retrieval plans its own queries; person_turns must be 0 with it")
         if not isinstance(person_role, str) or not person_role.strip():
@@ -412,6 +410,46 @@ class MemoryContext:
         the conversation already -- unless its turn has left the window."""
         same = item.metadata.get("session_id") == self._session_id or item.source == self._session_id
         return same and item.metadata.get("turn_id") not in admit
+
+    def _earlier(self, items: list[RecallItem], latest: str, admit: frozenset[str]) -> list[RecallItem]:
+        """``items`` without what packing leaves out: this conversation's own turns and the message itself."""
+        return [item for item in items if not self._excluded(item, admit) and item.text.strip() != latest.strip()]
+
+    async def _search_earlier(self, queries: list[str], latest: str, admit: frozenset[str], rerank: bool,
+                              where: Mapping[str, str]) -> RecallResult:
+        """The passages of every record outside this conversation, however much of it is on the same subject."""
+        scope = self._scope.kwargs()
+        found = RecallResult()
+        async with asyncio.timeout(min(self._timeout, 1.0)):
+            for number, query in enumerate(queries):
+                recalled = await self._memory.recall(
+                    self._space, query, rerank=rerank, limit=MAX_LIMIT, where=dict(where), kind=scope["kind"],
+                    source_prefix=scope["source_prefix"], since=scope["since"], until=scope["until"],
+                    conditions=outside_session(self._session_id, admit))
+                found = fused(found, recalled, limit=MAX_LIMIT)[0] if number else recalled
+        return found.model_copy(update={"items": self._earlier(found.items, latest, admit)})
+
+    async def _refilled(self, items: list[RecallItem], queries: list[str], latest: str, admit: frozenset[str],
+                        rerank: bool) -> tuple[list[RecallItem], str]:
+        """``items`` searched for again outside this conversation, and how that search ended."""
+        try:
+            earlier = await self._search_earlier(queries, latest, admit, rerank, self._scope.kwargs()["where"])
+        except Exception as error:
+            logging.getLogger(__name__).warning("past_search.failed", extra={"event": "past_search.failed", "session_id": self._session_id,
+                           "exception_type": type(error).__name__})
+            return items, "timeout" if isinstance(error, TimeoutError) else "unavailable"
+        return max(earlier.items, items, key=len), "prepared"
+
+    async def _beside_the_person(self, items: list[RecallItem], queries: list[str], latest: str, admit: frozenset[str],
+                                 rerank: bool) -> tuple[list[RecallItem], PersonTurns, list[str]]:
+        """``items`` interleaved with the person's own turns, what that search did, and the lanes it lost."""
+        async def theirs(where: Mapping[str, str] | None, count: int) -> RecallResult:
+            found = await self._search_earlier(queries, latest, admit, rerank, where or {})
+            return found.model_copy(update={"items": found.items[:count]})
+
+        merged, person = await add_person_turns(RecallResult(items=items), theirs, person_turns=self._person_turns,
+                                                where=self._scope.kwargs()["where"], person=self._person_role)
+        return merged.items, person, merged.degraded
 
     async def prepare(self, messages: list[dict[str, object]], *,
                       admit_turn_ids: frozenset[str] = frozenset()) -> tuple[list[dict[str, object]], ContextReceipt]:
@@ -610,6 +648,7 @@ class MemoryContext:
             # for one inside its recall budget, so it keeps fused order and the
             # receipt says so. Adaptive search never reranks. A scorer still runs.
             rerank = not isinstance(self._memory.reranker, ListwiseReranker)
+            pool = min(MAX_LIMIT, self._limit * 4)
             async with asyncio.timeout(search_timeout):
                 if plan.mode == "overview":
                     overview = await self._overview(admit)
@@ -617,8 +656,8 @@ class MemoryContext:
                     candidate_count = len(overview.items)
                     low_confidence, event_id, degraded = None, None, []
                     if self._person_turns:
-                        receipt["person_turns"] = PersonTurns(self._person_turns, skipped=(
-                            "an overview reads the records in time order and ranks nothing")).record()
+                        receipt["person_turns"] = {**PersonTurns(self._person_turns, skipped=(
+                            "an overview reads the records in time order and ranks nothing")).record(), "shown": 0}
                     receipt.update({"records_considered": overview.considered,
                                     "has_more": overview.has_more, "next_before": overview.next_before})
                     coverage = _overview_coverage(overview.considered, overview.has_more)
@@ -627,26 +666,13 @@ class MemoryContext:
                         receipt["listwise_rerank"] = "skipped"
                     if self._adaptive_retriever is None:
                         result = await self._memory.recall(self._space, plan.query, rerank=rerank,
-                                                           limit=min(20, self._limit * 4), **self._scope.kwargs())
+                                                           limit=pool, **self._scope.kwargs())
                         if followup is not None and followup.query is not None:
                             second = await self._memory.recall(self._space, followup.query, rerank=rerank,
-                                                               limit=min(20, self._limit * 4), **self._scope.kwargs())
-                            result, facts_dropped = fused(result, second, limit=min(20, self._limit * 4))
+                                                               limit=pool, **self._scope.kwargs())
+                            result, facts_dropped = fused(result, second, limit=pool)
                             followup = replace(followup, facts_dropped=facts_dropped)
                             receipt["followup"] = followup.record()  # again: fusion's cut is known only now
-                        if self._person_turns:
-                            scope = self._scope.kwargs()
-
-                            async def theirs(where: Mapping[str, str] | None, count: int) -> RecallResult:
-                                return await self._memory.recall(
-                                    self._space, plan.query, rerank=rerank, limit=count, where=dict(where or {}),
-                                    kind=scope["kind"], source_prefix=scope["source_prefix"],
-                                    since=scope["since"], until=scope["until"])
-
-                            result, person = await add_person_turns(result, theirs, person_turns=self._person_turns,
-                                                                    where=scope["where"], person=self._person_role)
-                            person_found = set(person.found_chunk_ids)
-                            receipt["person_turns"] = person.record()
                     else:
                         adaptive = await self._adaptive_retriever.retrieve(self._space, plan.query,
                             scope=self._scope, exclude_session_id=self._session_id,
@@ -712,6 +738,22 @@ class MemoryContext:
             graph: QueryEvidenceGraph | None = None
             block = ""
             windows: PassageWindows | None = None
+            if plan.mode == "search" and self._adaptive_retriever is None:
+                queries = [plan.query, *([followup.query] if followup is not None and followup.query is not None else [])]
+                earlier = self._earlier(items, query, admit)
+                if len(items) >= pool and len(earlier) < self._limit and not low_confidence:
+                    before = {item.chunk_id for item in items}
+                    items, receipt["past_search"] = await self._refilled(earlier, queries, query, admit, rerank)
+                    candidate_count += sum(1 for item in items if item.chunk_id not in before)
+                if self._person_turns:
+                    person = PersonTurns(self._person_turns, skipped="the ordinary search found only weak evidence")
+                    if not low_confidence:
+                        items, person, lost = await self._beside_the_person(self._earlier(items, query, admit), queries, query,
+                                                                            admit, rerank)
+                        degraded = [*degraded, *lost]
+                    candidate_count += person.added
+                    person_found = set(person.found_chunk_ids)
+                    receipt["person_turns"] = {**person.record(), "shown": 0}
             if not low_confidence:
                 if self._structured_paths and plan.mode == "search" and recalled_facts:
                     try:

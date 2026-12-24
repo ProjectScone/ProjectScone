@@ -23,7 +23,7 @@ from ..core.models import Chunk, Episode, Fact, RecallItem, RecallResult
 from ..core.ports import TextFilter
 from ..memory.engine import MAX_QUERY, MemoryEngine, check_space
 from .multihop import MultiHopLimits, _source_matches, expand_multihop
-from .recall_scope import RecallScope
+from .recall_scope import RecallScope, outside_session
 from .reranking import candidate_is_retained
 from .search_history import EvidenceAssessmentContext, EvidenceSearchAttempt, query_key as _query_key
 
@@ -374,12 +374,7 @@ class _Run:
                      ) -> tuple[dict[str, _Evidence], tuple[tuple[str, ...], ...]]:
         # Remove this session before ranking so its repeated questions cannot
         # consume the candidate window. Retained-source checks still run below.
-        conditions = None if self.excluded is None else {'any': [
-            {'field': 'session_id', 'absent': True},
-            {'field': 'session_id', 'is': self.excluded, 'not': True},
-        ]}
-        if conditions is not None and self.admit_turn_ids:
-            conditions['any'].append({'field': 'turn_id', 'in': sorted(self.admit_turn_ids)})
+        conditions = None if self.excluded is None else outside_session(self.excluded, self.admit_turn_ids)
         if self.lexical_fallback:
             # Reserve time for local retrieval and judgment if hosted embeddings stall.
             # The outer run deadline still bounds all work, including cancellation.
