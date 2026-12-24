@@ -12,14 +12,14 @@ from dataclasses import replace
 from uuid import uuid4
 from collections import Counter
 from collections.abc import Callable, Mapping
-from typing import NotRequired, TYPE_CHECKING, TypedDict, cast
+from typing import Literal, NotRequired, TYPE_CHECKING, TypedDict, cast
 
 if TYPE_CHECKING:
     from ..memory.catalog import ProfilePolicy
     from ..memory.profile_buckets import BucketBounds, ProfileBuckets
 
 from ..memory.directives import (DEFAULT_BLOCK_BYTES, MAX_BLOCK_BYTES, MAX_BLOCK_LIMIT, MIN_BLOCK_BYTES,
-                                 standing_directives)
+                                 DirectiveBlock, standing_directives)
 from ..memory.engine import MemoryEngine, check_space
 from ..retrieval.recall_scope import RecallScope, outside_session
 from ..retrieval.reranking import MAX_CANDIDATE_LIMIT
@@ -533,28 +533,36 @@ class MemoryContext:
         """Recalled evidence for the latest message, and -- when the
         conversation asked for it -- the space's standing claims in front
         of every turn, whatever recall found."""
-        request, receipt = await self._recall_context(messages, admit_turn_ids=admit_turn_ids)
+        directives = await self._read_directives() if self._standing_directives else None
+        request, receipt = await self._recall_context(
+            messages, admit_turn_ids=admit_turn_ids,
+            shown_facts=frozenset(directives.fact_ids if isinstance(directives, DirectiveBlock) else ()))
         if self._standing_profile is not None:
             await self._add_profile(request, receipt)
-        if self._standing_directives:
-            await self._add_directives(request, receipt)
+        if directives is not None:
+            self._add_directives(request, receipt, directives)
         return request, receipt
 
-    async def _add_directives(self, request: list[dict[str, object]], receipt: ContextReceipt) -> None:
-        """Put the person's standing directives in front of the conversation
-        (``memory.directives``), bounded, and say which went in and how many
-        the bounds left out. A block that cannot be read is reported and
-        never fails the turn; its error text is not disclosed."""
-        receipt.update({"directive_fact_ids": [], "directive_bytes": 0, "directive_omitted_count": 0,
-                        "directive_truncated": False})
+    async def _read_directives(self) -> DirectiveBlock | Literal["timeout", "failed"]:
+        """The person's standing directives (``memory.directives``), bounded,
+        or how reading them failed, which never fails the turn."""
         try:
             async with asyncio.timeout(self._timeout):
-                block = await standing_directives(self._memory, self._space, limit=self._directive_limit,
-                                                  max_bytes=self._max_directive_bytes)
+                return await standing_directives(self._memory, self._space, limit=self._directive_limit,
+                                                 max_bytes=self._max_directive_bytes)
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            receipt["directive_status"] = "timeout" if isinstance(error, TimeoutError) else "failed"
+            return "timeout" if isinstance(error, TimeoutError) else "failed"
+
+    def _add_directives(self, request: list[dict[str, object]], receipt: ContextReceipt,
+                        block: DirectiveBlock | Literal["timeout", "failed"]) -> None:
+        """Put the block in front of the conversation, and say which
+        directives went in and how many the bounds left out."""
+        receipt.update({"directive_fact_ids": [], "directive_bytes": 0, "directive_omitted_count": 0,
+                        "directive_truncated": False})
+        if not isinstance(block, DirectiveBlock):
+            receipt["directive_status"] = block
             return
         receipt.update({"directive_omitted_count": block.omitted, "directive_truncated": block.omitted > 0})
         if not block.text:
@@ -649,8 +657,10 @@ class MemoryContext:
         receipt.update({"profile_status": "prepared", "profile_fact_ids": [fact.fact_id for fact in shown],
                         "profile_bytes": len(block.encode())})
 
-    async def _recall_context(self, messages: list[dict[str, object]], *,
-                      admit_turn_ids: frozenset[str] = frozenset()) -> tuple[list[dict[str, object]], ContextReceipt]:
+    async def _recall_context(self, messages: list[dict[str, object]], *, admit_turn_ids: frozenset[str] = frozenset(),
+                              shown_facts: frozenset[int] = frozenset()) -> tuple[list[dict[str, object]], ContextReceipt]:
+        """Recalled evidence for the latest message, its claims without
+        ``shown_facts``, which another block already shows."""
         started = time.perf_counter()
         admit = frozenset(admit_turn_ids)
         request = copy.deepcopy(messages)
@@ -812,7 +822,7 @@ class MemoryContext:
                     if not found_by:
                         _note_event(found_by, result)
                     candidate_count = len(items)
-                    recalled_facts = result.facts
+                    recalled_facts = [fact for fact in result.facts if fact.fact_id not in shown_facts]
             sources: list[dict[str, object]] = []
             selected_items: list[RecallItem] = []
             references: list[dict[str, int]] = []
