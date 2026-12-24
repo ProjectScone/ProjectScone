@@ -207,12 +207,17 @@ sentence that says it is an instruction or a preference ("always", "from now on"
 "whenever I ask", "I prefer") is recorded as a claim quoted from it. Those that hold
 go before every later turn in the space in a block of their own, at most 8000 bytes
 beside the recalled passages, newest kept first, and are left out of the claims shown
-with those passages; the receipt gives `directive_status`, `directive_fact_ids`, `directive_bytes` and how many were left out.
+with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
+`directive_bytes` and how many were left out.
 
 - No model reads the turn, so an instruction put in other words is not found.
-- Turns stored before the setting was on are not read.
+- Turns stored before the setting was on are not read by themselves.
+  `scone-memory --space SPACE directives` lists the directives in them with the day each was
+  said, and records them with `--apply`. Running it again records nothing twice.
 - The block belongs to the space. People who share a space share it, and a
-  conversation with a recall scope neither records directives nor is shown any.
+  conversation with a recall scope neither records directives nor is shown any. The
+  command reads the whole space, scoped conversations included, unless `--conditions`
+  narrows it by metadata.
 - Assistant replies, documents and tool results are never read for directives.
 - Excluding or forgetting the claim takes it out of the block.
 

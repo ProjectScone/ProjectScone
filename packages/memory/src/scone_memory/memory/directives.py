@@ -56,7 +56,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Optional
 
 from ..core.errors import InvalidInput, NotFound
@@ -67,7 +68,8 @@ if TYPE_CHECKING:
     from .engine import MemoryEngine
 
 __all__ = ["DIRECTIVE_PREFIX", "INSTRUCTS", "PREFERS", "Directive", "DirectiveBlock", "DirectiveOutcome",
-           "find_directives", "is_person_turn", "record_directives", "standing_directives"]
+           "StoredDirectives", "StoredTurns", "find_directives", "is_person_turn", "read_stored_turns", "record_directives",
+           "standing_directives"]
 
 DirectiveKind = Literal["instruction", "preference"]
 
@@ -270,6 +272,56 @@ async def record_directives(engine: "MemoryEngine", space: str, episode_id: int,
             outcome.added += 1
         outcome.clipped += directive.clipped
     return outcome
+
+
+@dataclass(frozen=True)
+class StoredDirectives:
+    """One directive found in a stored turn, and the day the turn was said."""
+
+    episode_id: int
+    said: str
+    kind: DirectiveKind
+    text: str
+
+
+@dataclass
+class StoredTurns:
+    """What reading a space's stored turns for directives found, oldest turn first, and did.
+    ``restated`` were said in a turn read before; ``cut`` ran past ``MAX_DIRECTIVES`` in one turn."""
+
+    applied: bool
+    turns: int = 0
+    added: int = 0
+    restated: int = 0
+    cut: int = 0
+    found: list[StoredDirectives] = field(default_factory=list)
+
+
+async def read_stored_turns(engine: "MemoryEngine", space: str, *, conditions: Mapping[str, object] | None = None,
+                            apply: bool = False) -> StoredTurns:
+    """Read the person's turns ``space`` already holds for directives, oldest
+    first, and with ``apply`` record each as ``record_directives`` does.
+    ``conditions`` narrows the turns by their metadata, which a space that
+    holds several people needs: the block is the whole space's."""
+    turns: list["Episode"] = []
+    before: Optional[int] = None
+    while True:
+        page = await engine.source_page(space, before=before, limit=100, kind="conversation", conditions=conditions)
+        turns.extend(episode for episode in page.episodes if is_person_turn(episode))
+        if not page.has_more or page.next_before is None:
+            break
+        before = page.next_before
+    report = StoredTurns(applied=apply, turns=len(turns))
+    for episode in sorted(turns, key=lambda turn: (turn.created_at, turn.episode_id)):
+        found = find_directives(episode.content)
+        report.cut += max(0, len(found) - MAX_DIRECTIVES)
+        report.found.extend(StoredDirectives(episode.episode_id, episode.created_at[:10], directive.kind, directive.text)
+                            for directive in found[:MAX_DIRECTIVES])
+        if apply and found:
+            outcome = await record_directives(engine, space, episode.episode_id)
+            report.added += outcome.added
+            report.restated += outcome.restated
+    return report
 
 
 @dataclass(frozen=True)

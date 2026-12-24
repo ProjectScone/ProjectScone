@@ -228,6 +228,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--with-claims", choices=["keep", "exclude"], default="keep",
                    help="exclude: take the claims only these sources supported out of recall, reversibly")
 
+    p = sub.add_parser("directives", help="the standing instructions and preferences in what the person already said: "
+                                          "lists them unless --apply")
+    p.add_argument("--conditions", help='metadata filter as JSON, e.g. {"field": "user", "is": "ada"}')
+    p.add_argument("--apply", action="store_true", help="record them, for conversations with SCONE_CONVERSATIONS_DIRECTIVES on")
+
     p = sub.add_parser("facts", help="list facts")
     p.add_argument("--all", action="store_true", help="include closed facts")
     p.add_argument("--as-of", help="facts that held at this time")
@@ -2643,6 +2648,24 @@ async def run(args: argparse.Namespace, engine: MemoryEngine, stdin, out, settin
             return 2
         receipt = await engine.delete_space(space)
         emit({"deleted": space, **receipt.model_dump()}) if args.json else print(f"deleted space {space}: {space_line(receipt)}", file=out)
+        return 0
+
+    if args.command == "directives":
+        from ..memory.directives import read_stored_turns
+
+        stored = await read_stored_turns(engine, space, conditions=json.loads(args.conditions) if args.conditions else None,
+                                         apply=args.apply)
+        if args.json:
+            emit(asdict(stored))
+            return 0
+        for directive in stored.found:
+            print(f"{directive.said}  {directive.kind:<11}  [{directive.episode_id}]  {directive.text}", file=out)
+        print(f"{len(stored.found)} directive(s) in {stored.turns} of the person's turns"
+              + (f"; {stored.cut} more in turns that hold too many" if stored.cut else ""), file=out)
+        if stored.applied:
+            print(f"recorded {stored.added} directive(s), {stored.restated} already held", file=out)
+        elif stored.found:
+            print("nothing was recorded; run again with --apply to record them", file=out)
         return 0
 
     if args.command == "forget-matching":
