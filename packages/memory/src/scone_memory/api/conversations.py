@@ -109,7 +109,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
                             vision_available=None, vision_factory=None, answer_review=None, adaptive_retriever=None, tool_retrieval=None,
                             answer_grounder=None, deferred_capture=None,
                             agent_catalog=None, agent_plan_store=None, agent_run_service=None, document_ocr=None, document_import_service=None, document_media=None, document_video=None,
-                            directory_sync_service=None, synthesis_factory=None, url_import=None, followup=None, extensions=(), authentication=None, dictation=None,
+                            directory_sync_service=None, synthesis_factory=None, url_import=None, followup=None, context_options=None, extensions=(), authentication=None, dictation=None,
                             semantic_turn=False, voice_keypad="off", voice_idle=None, voice_turn_strategy=None):
     """The caller owns engine lifecycle; service owns journal and runtime tasks.
 
@@ -138,6 +138,8 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
     deferred_capture owns background indexing for native text capture. Factories
     receive its deferred_capture keyword and must honor that contract. The
     capture_mode capability describes text; voice capture remains inline.
+    context_options (recall_limit, max_context_bytes, session_turns) sets what each
+    text turn recalls; text runtime factories receive the keywords it holds.
     semantic_turn=True gives each voice session the lexical end-of-turn detector:
     a final transcript that stops mid-clause is held for the rest of the turn.
     voice_keypad (off, append or collect) lets the audio socket take the
@@ -509,6 +511,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
             conversation_options['answer_grounder'] = answer_grounder
         # Follow-up queries (SCONE_FOLLOWUP_QUERIES) reach every text runtime the same way.
         conversation_options.update(followup or {})
+        conversation_options.update(context_options or {})
         if chosen is not None:
             runtime = chosen.text(engine, space, sid, **fixed.kwargs(), **conversation_options)
         else:

@@ -147,6 +147,34 @@ their order in the block changes. Off by
 default (`"ranked"`): the benefit is the literature's ("lost in the middle"),
 not yet measured on this engine.
 
+`TextConversation(..., recall_limit=5, max_context_bytes=8000)` bounds what one
+turn recalls: at most that many ranked passages (1..20), in a block of at most
+that many bytes (512..64000). `session_turns=1` (0..4, default 0) also shows
+the turns said either side of each found turn, read from its own session,
+within the same bytes and at most 24 passages in all. Served text conversations
+take the three from the environment, on `scone serve` and on
+`scone serve-conversations --model-factory`:
+
+| Setting | Default | Range |
+|---|---|---|
+| `SCONE_CONVERSATIONS_PASSAGES` | 5 | 1..20 |
+| `SCONE_CONVERSATIONS_CONTEXT_BYTES` | 8000 | 512..64000 |
+| `SCONE_CONVERSATIONS_SESSION_TURNS` | 0 | 0..4 |
+
+Whichever bound is met first ends the block. Short records, such as chat
+turns, meet the passage count long before the bytes, so raising the count
+alone shows more evidence inside the same byte bound. More passages are not
+better for every question: where recalled statements contradict each other, a
+model given more of them may answer from one side without saying so. Compare
+settings on your own questions before raising them.
+
+All three need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
+serving refuses them, and voice sessions and `POST /v1/openai/chat/completions`
+do not take them. Adaptive retrieval refuses session turns, and its own
+`SCONE_ADAPTIVE_MAX_EVIDENCE_BYTES` still bounds what it selects. Answer grounding
+refuses more than 32000 context bytes, because its check also reads the question
+and the recent history.
+
 `MemoryContext(..., neighbor_chunks=1)` and
 `TextConversation(..., neighbor_chunks=1)` optionally read one stored chunk on
 each side of a ranked passage. The radius accepts 0..4 and defaults to 0.

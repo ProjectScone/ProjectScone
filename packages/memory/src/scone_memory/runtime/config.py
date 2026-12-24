@@ -104,6 +104,13 @@
                                        review; unset = every submitted fact is a ledger claim, which
                                        is what the Rust server does without --propose-below
 
+    SCONE_CONVERSATIONS_PASSAGES (5)   ranked passages a served text turn may show the model, 1..20, within
+    SCONE_CONVERSATIONS_CONTEXT_BYTES (8000)   the bytes its recalled block may take, 512..64000 (at most
+                                   32000 with answer grounding)
+    SCONE_CONVERSATIONS_SESSION_TURNS (0)   turns shown either side of each found turn, read from its own
+                                   session, 0..4, at most 24 passages in all; refused with adaptive
+                                   retrieval. The three need the conversations journal; tool mode
+                                   refuses them and voice does not take them
     SCONE_FOLLOWUP_QUERIES off | carry | rewrite   served text conversations also search a follow-up turn
                                    ("since when?") with what earlier user turns named (carry), or as a
                                    self-hosted model restates it (rewrite); off by default. Text
@@ -364,6 +371,9 @@ class Settings:
     conversations_journal: Optional[str] = None
     conversations_model_factory: Optional[str] = None
     conversations_recall_timeout: float = 2.0
+    conversations_passages: int = 5
+    conversations_context_bytes: int = 8000
+    conversations_session_turns: int = 0
     # A persona catalog (JSON array of Persona documents) needs a registry
     # (trusted module:callable returning a ProviderRegistry) to bind it.
     conversations_personas: Optional[str] = None
@@ -431,6 +441,7 @@ class Settings:
         if type(self.mcp_enabled) is not bool:
             raise InvalidInput("mcp_enabled must be a boolean")
         from .conversation_review import validate_review_settings
+        from .conversation_context import validate_context_settings
         from .conversation_followup import validate_followup_settings
         from .conversation_retrieval import validate_adaptive_settings
         from .conversation_tools import validate_tool_settings
@@ -440,6 +451,7 @@ class Settings:
         validate_review_settings(self)
         validate_adaptive_settings(self)
         validate_followup_settings(self)
+        validate_context_settings(self)
         if self.conversations_capture not in ("inline", "deferred"):
             raise InvalidInput("SCONE_CONVERSATIONS_CAPTURE must be inline or deferred")
         if self.conversations_capture == "deferred" and self.conversations_tool_mode != "off":
@@ -753,6 +765,11 @@ class Settings:
             conversations_model_factory=env.get("SCONE_CONVERSATIONS_MODEL_FACTORY") or None,
             conversations_recall_timeout=parse_seconds("SCONE_CONVERSATIONS_RECALL_TIMEOUT",
                 env.get("SCONE_CONVERSATIONS_RECALL_TIMEOUT"), 2.0),
+            conversations_passages=_environment_integer("SCONE_CONVERSATIONS_PASSAGES", env.get("SCONE_CONVERSATIONS_PASSAGES") or "5"),
+            conversations_context_bytes=_environment_integer("SCONE_CONVERSATIONS_CONTEXT_BYTES",
+                                                             env.get("SCONE_CONVERSATIONS_CONTEXT_BYTES") or "8000"),
+            conversations_session_turns=_environment_integer("SCONE_CONVERSATIONS_SESSION_TURNS",
+                                                             env.get("SCONE_CONVERSATIONS_SESSION_TURNS") or "0"),
             conversations_personas=env.get("SCONE_CONVERSATIONS_PERSONAS") or None,
             conversations_registry=env.get("SCONE_CONVERSATIONS_REGISTRY") or None,
             answer_review_policy=env.get("SCONE_ANSWER_REVIEW_POLICY", "off"),

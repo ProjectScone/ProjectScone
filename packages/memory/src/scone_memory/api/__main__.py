@@ -154,6 +154,7 @@ def _build_app(settings: Settings, engine, agents: AgentRuntime | None = None, *
     from .conversations import create_conversation_app
     from ..runtime.conversation_review import build_conversation_review
     from ..runtime.conversation_retrieval import build_adaptive_retrieval, build_answer_grounder
+    from ..runtime.conversation_context import build_context_options
     from ..runtime.conversation_followup import build_followup
     from ..runtime.voice_turns import build_voice_turns
     from ..runtime.conversation_tools import build_conversation_tools
@@ -212,6 +213,7 @@ def _build_app(settings: Settings, engine, agents: AgentRuntime | None = None, *
                                    synthesis_factory=synthesis_factory, url_import=url_import,
                                    answer_review=answer_review, adaptive_retriever=adaptive_retriever, answer_grounder=answer_grounder,
                                    tool_retrieval=conversation_tools, followup=build_followup(settings),
+                                   context_options=build_context_options(settings),
                                    semantic_turn=settings.semantic_turn, voice_keypad=settings.voice_keypad,
                                    **build_voice_turns(settings)))
 

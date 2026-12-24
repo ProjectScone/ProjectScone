@@ -31,7 +31,7 @@ from ..retrieval.followup import REWRITE_TIMEOUT_S
 from ..providers.llm import ChatModel
 from .answer_requirements import AnswerRequirements, validated_requirements
 from .answer_review import AnswerReviewer, AnswerReviewLimits, ReviewedAnswer, review_answer, require_contextual_reviewer
-from .context import ContextReceipt, MemoryContext
+from .context import DEFAULT_CONTEXT_BYTES, DEFAULT_PASSAGES, ContextReceipt, MemoryContext
 from ..memory.directives import DEFAULT_BLOCK_BYTES, MAX_BLOCK_LIMIT, record_directives
 from .evidence_answer import EvidenceAnswerError, EvidenceSelector, construct_evidence_answer, _ABSTENTION
 from .events import TextDelta, ReplyCompleted, TextModel
@@ -193,6 +193,7 @@ class TextConversation:
                  max_reply_bytes=64000, max_history_bytes=128000,
                  adaptive_retriever: AdaptiveRetriever | None = None, recall_timeout: float = 2.0,
                  answer_grounder: AnswerGrounder | None = None,
+                 recall_limit: int = DEFAULT_PASSAGES, max_context_bytes: int = DEFAULT_CONTEXT_BYTES,
                  neighbor_chunks: int = 0, session_turns: int = 0,
                  reading_order: str = "ranked",
                  answer_reviewer: AnswerReviewer | None = None, review_limits: AnswerReviewLimits | None = None,
@@ -248,6 +249,8 @@ class TextConversation:
             raise ValueError("standing_directives prepares ordinary turns; tool mode builds no context to show them in")
         if tool_model_factory is not None and neighbor_chunks != 0:
             raise ValueError("neighbor_chunks is for ordinary search; tool mode uses read_memory")
+        if tool_model_factory is not None and (recall_limit, max_context_bytes) != (DEFAULT_PASSAGES, DEFAULT_CONTEXT_BYTES):
+            raise ValueError("recall_limit and max_context_bytes are for ordinary search; tool mode chooses what it reads")
         if tool_model_factory is not None and session_turns != 0:
             raise ValueError("session_turns is for ordinary search; tool mode chooses what it reads")
         if type(tool_compute) is not bool or (tool_compute and tool_model_factory is None):
@@ -332,6 +335,7 @@ class TextConversation:
         scope = RecallScope.validated(where=where, kind=kind, source_prefix=source_prefix, since=since, until=until)
         self._scope = scope
         self._context = MemoryContext(memory, space, session_id, **scope.kwargs(),
+                                      limit=recall_limit, max_context_bytes=max_context_bytes,
                                       adaptive_retriever=adaptive_retriever, recall_timeout=recall_timeout,
                                       neighbor_chunks=neighbor_chunks, session_turns=session_turns,
                                       reading_order=reading_order,
