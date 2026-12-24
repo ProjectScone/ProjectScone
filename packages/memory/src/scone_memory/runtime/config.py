@@ -108,9 +108,11 @@
     SCONE_CONVERSATIONS_CONTEXT_BYTES (8000)   the bytes its recalled block may take, 512..64000 (at most
                                    32000 with answer grounding)
     SCONE_CONVERSATIONS_SESSION_TURNS (0)   turns shown either side of each found turn, read from its own
-                                   session, 0..4, at most 24 passages in all; refused with adaptive
-                                   retrieval. The three need the conversations journal; tool mode
-                                   refuses them and voice does not take them
+                                   session, 0..4, at most 24 passages in all
+    SCONE_CONVERSATIONS_PERSON_TURNS (0)   of the person's own turns, how many to rank beside everything
+                                   said, 0..20, within the passages above. The four need the
+                                   conversations journal; tool mode refuses them, adaptive retrieval
+                                   refuses the two that add turns, and voice does not take them
     SCONE_FOLLOWUP_QUERIES off | carry | rewrite   served text conversations also search a follow-up turn
                                    ("since when?") with what earlier user turns named (carry), or as a
                                    self-hosted model restates it (rewrite); off by default. Text
@@ -374,6 +376,7 @@ class Settings:
     conversations_passages: int = 5
     conversations_context_bytes: int = 8000
     conversations_session_turns: int = 0
+    conversations_person_turns: int = 0
     # A persona catalog (JSON array of Persona documents) needs a registry
     # (trusted module:callable returning a ProviderRegistry) to bind it.
     conversations_personas: Optional[str] = None
@@ -770,6 +773,8 @@ class Settings:
                                                              env.get("SCONE_CONVERSATIONS_CONTEXT_BYTES") or "8000"),
             conversations_session_turns=_environment_integer("SCONE_CONVERSATIONS_SESSION_TURNS",
                                                              env.get("SCONE_CONVERSATIONS_SESSION_TURNS") or "0"),
+            conversations_person_turns=_environment_integer("SCONE_CONVERSATIONS_PERSON_TURNS",
+                                                            env.get("SCONE_CONVERSATIONS_PERSON_TURNS") or "0"),
             conversations_personas=env.get("SCONE_CONVERSATIONS_PERSONAS") or None,
             conversations_registry=env.get("SCONE_CONVERSATIONS_REGISTRY") or None,
             answer_review_policy=env.get("SCONE_ANSWER_REVIEW_POLICY", "off"),

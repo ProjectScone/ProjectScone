@@ -138,7 +138,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
     deferred_capture owns background indexing for native text capture. Factories
     receive its deferred_capture keyword and must honor that contract. The
     capture_mode capability describes text; voice capture remains inline.
-    context_options (recall_limit, max_context_bytes, session_turns) sets what each
+    context_options (recall_limit, max_context_bytes, session_turns, person_turns) sets what each
     text turn recalls; text runtime factories receive the keywords it holds.
     semantic_turn=True gives each voice session the lexical end-of-turn detector:
     a final transcript that stops mid-clause is held for the rest of the turn.

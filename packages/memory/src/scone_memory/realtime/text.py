@@ -194,7 +194,7 @@ class TextConversation:
                  adaptive_retriever: AdaptiveRetriever | None = None, recall_timeout: float = 2.0,
                  answer_grounder: AnswerGrounder | None = None,
                  recall_limit: int = DEFAULT_PASSAGES, max_context_bytes: int = DEFAULT_CONTEXT_BYTES,
-                 neighbor_chunks: int = 0, session_turns: int = 0,
+                 neighbor_chunks: int = 0, session_turns: int = 0, person_turns: int = 0,
                  reading_order: str = "ranked",
                  answer_reviewer: AnswerReviewer | None = None, review_limits: AnswerReviewLimits | None = None,
                  review_policy: Literal["report", "require_supported"] = "report",
@@ -251,6 +251,8 @@ class TextConversation:
             raise ValueError("neighbor_chunks is for ordinary search; tool mode uses read_memory")
         if tool_model_factory is not None and (recall_limit, max_context_bytes) != (DEFAULT_PASSAGES, DEFAULT_CONTEXT_BYTES):
             raise ValueError("recall_limit and max_context_bytes are for ordinary search; tool mode chooses what it reads")
+        if tool_model_factory is not None and person_turns != 0:
+            raise ValueError("person_turns is for ordinary search; tool mode chooses what it reads")
         if tool_model_factory is not None and session_turns != 0:
             raise ValueError("session_turns is for ordinary search; tool mode chooses what it reads")
         if type(tool_compute) is not bool or (tool_compute and tool_model_factory is None):
@@ -335,7 +337,7 @@ class TextConversation:
         scope = RecallScope.validated(where=where, kind=kind, source_prefix=source_prefix, since=since, until=until)
         self._scope = scope
         self._context = MemoryContext(memory, space, session_id, **scope.kwargs(),
-                                      limit=recall_limit, max_context_bytes=max_context_bytes,
+                                      limit=recall_limit, max_context_bytes=max_context_bytes, person_turns=person_turns,
                                       adaptive_retriever=adaptive_retriever, recall_timeout=recall_timeout,
                                       neighbor_chunks=neighbor_chunks, session_turns=session_turns,
                                       reading_order=reading_order,

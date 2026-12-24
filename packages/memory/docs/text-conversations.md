@@ -151,15 +151,26 @@ not yet measured on this engine.
 turn recalls: at most that many ranked passages (1..20), in a block of at most
 that many bytes (512..64000). `session_turns=1` (0..4, default 0) also shows
 the turns said either side of each found turn, read from its own session,
-within the same bytes and at most 24 passages in all. Served text conversations
-take the three from the environment, on `scone serve` and on
-`scone serve-conversations --model-factory`:
+within the same bytes and at most 24 passages in all. `person_turns=20` (0..20,
+default 0) also searches the records whose `role` is `user` on their own, and
+alternates them with the ordinary ranking before the two bounds apply. What the
+person said is often one short sentence among long replies on the same subject,
+and the replies outrank it. Records with no such role add nothing, and in a
+conversation between two people, where one of them is recorded as `user`, it
+favours that one. Served text conversations take the four from the environment,
+on `scone serve` and on `scone serve-conversations --model-factory`:
 
 | Setting | Default | Range |
 |---|---|---|
 | `SCONE_CONVERSATIONS_PASSAGES` | 5 | 1..20 |
 | `SCONE_CONVERSATIONS_CONTEXT_BYTES` | 8000 | 512..64000 |
 | `SCONE_CONVERSATIONS_SESSION_TURNS` | 0 | 0..4 |
+| `SCONE_CONVERSATIONS_PERSON_TURNS` | 0 | 0..20 |
+
+The turns of the conversation being held are never recalled into it, since the model
+already has them. When they fill the search and leave fewer earlier passages than
+the count asks for, the search runs once more without them, and the receipt's
+`past_search` says how that ended: `prepared`, `timeout` or `unavailable`.
 
 Whichever bound is met first ends the block. Short records, such as chat
 turns, meet the passage count long before the bytes, so raising the count
@@ -168,9 +179,9 @@ better for every question: where recalled statements contradict each other, a
 model given more of them may answer from one side without saying so. Compare
 settings on your own questions before raising them.
 
-All three need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
+All four need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
 serving refuses them, and voice sessions and `POST /v1/openai/chat/completions`
-do not take them. Adaptive retrieval refuses session turns, and its own
+do not take them. Adaptive retrieval refuses session and person turns, and its own
 `SCONE_ADAPTIVE_MAX_EVIDENCE_BYTES` still bounds what it selects. Answer grounding
 refuses more than 32000 context bytes, because its check also reads the question
 and the recent history.

@@ -1,4 +1,4 @@
-"""What a served text conversation recalls each turn: ranked passages, block bytes and turns beside each found one."""
+"""What a served text conversation recalls each turn: ranked passages, block bytes and the turns added to them."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -12,23 +12,25 @@ if TYPE_CHECKING:
     from .config import Settings
 
 CONTEXT_VARIABLES = ("SCONE_CONVERSATIONS_PASSAGES", "SCONE_CONVERSATIONS_CONTEXT_BYTES",
-                     "SCONE_CONVERSATIONS_SESSION_TURNS")
+                     "SCONE_CONVERSATIONS_SESSION_TURNS", "SCONE_CONVERSATIONS_PERSON_TURNS")
 MAX_GROUNDED_CONTEXT_BYTES = 32000
 
 
 def _changed(settings: Settings) -> dict[str, object]:
     chosen = {"recall_limit": (settings.conversations_passages, DEFAULT_PASSAGES),
               "max_context_bytes": (settings.conversations_context_bytes, DEFAULT_CONTEXT_BYTES),
-              "session_turns": (settings.conversations_session_turns, 0)}
+              "session_turns": (settings.conversations_session_turns, 0),
+              "person_turns": (settings.conversations_person_turns, 0)}
     return {option: value for option, (value, default) in chosen.items() if value != default}
 
 
 def validate_context_settings(settings: Settings) -> None:
-    passages, size, turns = CONTEXT_VARIABLES
+    passages, size, turns, person = CONTEXT_VARIABLES
     for name, value, least, most in (
             (passages, settings.conversations_passages, 1, MAX_PASSAGES),
             (size, settings.conversations_context_bytes, MIN_CONTEXT_BYTES, MAX_CONTEXT_BYTES),
-            (turns, settings.conversations_session_turns, 0, MAX_RADIUS)):
+            (turns, settings.conversations_session_turns, 0, MAX_RADIUS),
+            (person, settings.conversations_person_turns, 0, MAX_PASSAGES)):
         if type(value) is not int or not least <= value <= most:
             raise InvalidInput(f"{name} must be a whole number from {least} to {most}")
     if not _changed(settings):
@@ -37,8 +39,9 @@ def validate_context_settings(settings: Settings) -> None:
         raise InvalidInput(f"{', '.join(CONTEXT_VARIABLES)} require SCONE_CONVERSATIONS_JOURNAL")
     if settings.conversations_tool_mode != "off":
         raise InvalidInput(f"{', '.join(CONTEXT_VARIABLES)} are for ordinary search; tool mode chooses what it reads")
-    if settings.adaptive_retrieval and settings.conversations_session_turns:
-        raise InvalidInput(f"{turns} cannot be combined with SCONE_ADAPTIVE_RETRIEVAL, which selects its own passages")
+    if settings.adaptive_retrieval and (settings.conversations_session_turns or settings.conversations_person_turns):
+        raise InvalidInput(f"{turns} and {person} cannot be combined with SCONE_ADAPTIVE_RETRIEVAL, "
+                           "which selects its own passages")
     if settings.answer_grounding and settings.conversations_context_bytes > MAX_GROUNDED_CONTEXT_BYTES:
         raise InvalidInput(f"{size} must be at most {MAX_GROUNDED_CONTEXT_BYTES} with SCONE_ANSWER_GROUNDING, "
                            "whose check also reads the question and history")

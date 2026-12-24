@@ -1,4 +1,4 @@
-"""SCONE_CONVERSATIONS_PASSAGES, _CONTEXT_BYTES and _SESSION_TURNS set what a served text conversation recalls."""
+"""SCONE_CONVERSATIONS_PASSAGES, _CONTEXT_BYTES, _SESSION_TURNS and _PERSON_TURNS set what a served text conversation recalls."""
 
 from __future__ import annotations
 
@@ -19,8 +19,8 @@ from scone_memory.runtime.config import Settings
 from scone_memory.runtime.conversation_context import build_context_options
 
 ALL = {"SCONE_CONVERSATIONS_PASSAGES": "12", "SCONE_CONVERSATIONS_CONTEXT_BYTES": "16000",
-       "SCONE_CONVERSATIONS_SESSION_TURNS": "1"}
-OPTIONS = {"recall_limit": 12, "max_context_bytes": 16000, "session_turns": 1}
+       "SCONE_CONVERSATIONS_SESSION_TURNS": "1", "SCONE_CONVERSATIONS_PERSON_TURNS": "10"}
+OPTIONS = {"recall_limit": 12, "max_context_bytes": 16000, "session_turns": 1, "person_turns": 10}
 ADAPTIVE = {"SCONE_ADAPTIVE_RETRIEVAL": "1", "SCONE_ADAPTIVE_URL": "http://127.0.0.1:11434/v1",
             "SCONE_ADAPTIVE_MODEL": "assessor"}
 
@@ -46,7 +46,7 @@ def test_defaults_add_no_conversation_options():
     settings = Settings.from_env({})
     assert build_context_options(settings) == {}
     assert (settings.conversations_passages, settings.conversations_context_bytes,
-            settings.conversations_session_turns) == (5, 8000, 0)
+            settings.conversations_session_turns, settings.conversations_person_turns) == (5, 8000, 0, 0)
 
 
 def test_the_environment_becomes_conversation_options(tmp_path):
@@ -64,14 +64,16 @@ def test_only_the_settings_changed_become_options(tmp_path, name, option):
     ("SCONE_CONVERSATIONS_PASSAGES", "many"), ("SCONE_CONVERSATIONS_CONTEXT_BYTES", "511"),
     ("SCONE_CONVERSATIONS_CONTEXT_BYTES", "64001"), ("SCONE_CONVERSATIONS_CONTEXT_BYTES", "8k"),
     ("SCONE_CONVERSATIONS_SESSION_TURNS", "-1"), ("SCONE_CONVERSATIONS_SESSION_TURNS", "5"),
-    ("SCONE_CONVERSATIONS_SESSION_TURNS", "1.5"),
+    ("SCONE_CONVERSATIONS_SESSION_TURNS", "1.5"), ("SCONE_CONVERSATIONS_PERSON_TURNS", "-1"),
+    ("SCONE_CONVERSATIONS_PERSON_TURNS", "21"), ("SCONE_CONVERSATIONS_PERSON_TURNS", "all"),
 ])
 def test_a_value_out_of_range_is_refused_by_name(tmp_path, name, value):
     with pytest.raises(InvalidInput, match=name):
         Settings.from_env(environment(tmp_path, **{name: value}))
 
 
-@pytest.mark.parametrize("field", ["conversations_passages", "conversations_context_bytes", "conversations_session_turns"])
+@pytest.mark.parametrize("field", ["conversations_passages", "conversations_context_bytes", "conversations_session_turns",
+                                   "conversations_person_turns"])
 def test_a_directly_built_setting_must_be_a_whole_number(tmp_path, field):
     with pytest.raises(InvalidInput, match="SCONE_CONVERSATIONS_"):
         Settings(conversations_journal=str(tmp_path / "j.db"), **{field: True})
@@ -92,12 +94,13 @@ def test_tool_mode_chooses_what_it_reads(tmp_path, name):
         Settings.from_env({**tools, name: ALL[name]})
 
 
-def test_adaptive_retrieval_takes_the_bounds_but_not_session_turns(tmp_path):
+@pytest.mark.parametrize("name", list(ALL)[2:])
+def test_adaptive_retrieval_takes_the_bounds_but_adds_no_turns(tmp_path, name):
     bounds = {name: ALL[name] for name in list(ALL)[:2]}
     assert build_context_options(Settings.from_env(environment(tmp_path, **ADAPTIVE, **bounds))) == {
         "recall_limit": 12, "max_context_bytes": 16000}
     with pytest.raises(InvalidInput, match="SCONE_ADAPTIVE_RETRIEVAL"):
-        Settings.from_env(environment(tmp_path, **ADAPTIVE, SCONE_CONVERSATIONS_SESSION_TURNS="1"))
+        Settings.from_env(environment(tmp_path, **ADAPTIVE, **{name: ALL[name]}))
 
 
 def test_answer_grounding_keeps_room_for_the_question_and_history(tmp_path):
@@ -111,7 +114,8 @@ def test_answer_grounding_keeps_room_for_the_question_and_history(tmp_path):
         "max_context_bytes": 64000}
 
 
-@pytest.mark.parametrize("option", [{"recall_limit": 12}, {"max_context_bytes": 16000}], ids=["passages", "bytes"])
+@pytest.mark.parametrize("option", [{"recall_limit": 12}, {"max_context_bytes": 16000}, {"person_turns": 10}],
+                         ids=["passages", "bytes", "person-turns"])
 async def test_a_tool_conversation_refuses_the_bounds(option):
     engine = await memory_engine()
     try:
@@ -250,3 +254,17 @@ async def test_a_served_conversation_shows_the_reply_beside_the_turn_it_found(tm
     context, episodes = await served_receipt(tmp_path, monkeypatch, records, "lighthouse door paint", **changes)
     assert episodes[0] in {row["episode_id"] for row in context["references"]}
     assert (episodes[1] in {row["episode_id"] for row in context["references"]}) is reply_shown
+
+
+@pytest.mark.parametrize("changes, stated", [({}, False), ({"SCONE_CONVERSATIONS_PERSON_TURNS": "5"}, True)],
+                         ids=["default", "person-turns"])
+async def test_a_served_conversation_shows_what_the_person_said_among_long_replies(tmp_path, monkeypatch, changes, stated):
+    told = "I moved the lighthouse door repaint to Thursday."
+    replies = [f"Lighthouse door repaint advice {number}: the lighthouse door repaint needs a dry lighthouse door."
+               for number in range(8)]
+    records = [Record(told, kind="conversation", source="earlier", metadata={"session_id": "earlier", "role": "user"})]
+    records += [Record(text, kind="conversation", source="earlier", metadata={"session_id": "earlier", "role": "assistant"})
+                for text in replies]
+    context, episodes = await served_receipt(tmp_path, monkeypatch, records, "When is the lighthouse door repaint?", **changes)
+    assert len(context["references"]) == 5
+    assert (episodes[0] in {row["episode_id"] for row in context["references"]}) is stated
