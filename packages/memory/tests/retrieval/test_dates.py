@@ -12,7 +12,8 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from scone_memory.retrieval.dates import DateWindow, date_note, date_windows, describe_days, relative_dates
+from scone_memory.core.timeutil import named_zone
+from scone_memory.retrieval.dates import DateWindow, date_note, date_windows, describe_days, relative_dates, said_note
 
 NOW = "2023-04-20T10:12:00Z"  # a Thursday
 
@@ -192,3 +193,50 @@ def test_a_note_lists_each_date_beside_its_words_in_order():
 ])
 def test_days_are_described_as_a_day_a_month_a_year_or_a_span(start, end, words):
     assert describe_days(start, end) == words
+
+
+@pytest.mark.parametrize("message", [
+    "I moved here twenty-two years ago.", "I moved here twenty two years ago.", "It broke thirty-five days ago.",
+    "I moved 2.5 years ago.", "It broke 1.5 months ago.", "The town burned 1,500 years ago.", "We met 2-3 years ago.",
+    "We met 2\N{EN DASH}3 years ago.", "We met two or three years ago.", "We met one to two years ago.", "We met 1/2 year ago.",
+    "We met half a year ago.", "We met a quarter of a year ago.", "It ended a hundred and one days ago.",
+    "It ended one hundred two days ago.", "We met two point five years ago.", "I left a year and two months ago.",
+    "I left a year, two months ago.", "He walked past two days ago.",
+    "It rained on the last day of March.", "The last day was the best.", "I hated the last year of college.",
+    "The last week of June was hot.", "The last month in Rome was hard.", "I loved the last two weeks of term.",
+    "My last two weeks there were hard.", "My last year of school was fun.", "His last month was hard.",
+    "We met on the last Friday of the month.", "We met on the last Friday in May.", "Our last Friday together was sad."])
+def test_words_that_are_part_of_a_longer_time_are_not_dated(message):
+    """No note is better than a wrong one: "twenty-two years ago" ends in
+    "two years ago", and the last day of March is not yesterday."""
+    assert relative_dates(message, said=SAID) == ()
+
+
+@pytest.mark.parametrize("message, words", [
+    ("I met her last month.", "last month"), ("We met last Friday in the park.", "last Friday"),
+    ("We left, two years ago.", "two years ago"), ("The trip\N{EM DASH}two years ago\N{EM DASH}was great.", "two years ago"),
+    ("I moved in May and two months ago I left.", "two months ago"), ("It snowed. 2 days ago it melted.", "2 days ago"),
+    ("I ran a lot over the past two weeks.", "the past two weeks"), ("The past day was calm.", "The past day"),
+    ("I have been ill for the last week.", "the last week"), ("I turned 22 two years ago.", "two years ago"),
+    ("It took a day and yesterday it was done.", "yesterday")])
+def test_words_beside_a_time_leave_it_dated(message, words):
+    assert [found.words for found in relative_dates(message, said=SAID)] == [words]
+
+
+@pytest.mark.parametrize("created_at, zone", [("0001-01-01T00:00:00Z", "America/Chicago"), ("9999-12-31T23:59:59Z", "+05:00"),
+                                              ("0001-01-01T00:00:00Z", "UTC"), ("0002-01-01T12:00:00Z", "UTC")])
+def test_a_time_no_calendar_can_place_has_no_note(created_at, zone):
+    assert said_note("Nothing here.", created_at=created_at, zone=named_zone(zone)) is None
+    assert said_note("I ran three years ago and the past 5 years were hard.", created_at=created_at, zone=named_zone(zone)) is None
+
+
+def test_a_bare_day_is_that_day_in_every_zone():
+    """A record dated only by its day is stored as midnight UTC."""
+    for zone in ("America/Chicago", "Asia/Tokyo", "UTC"):
+        assert said_note("I ran yesterday.", created_at="2026-11-15T00:00:00.000Z", zone=named_zone(zone)) == (
+            'said Sunday 15 November 2026; "yesterday" = Saturday 14 November 2026')
+
+
+def test_the_same_words_are_explained_once():
+    assert date_note("Yesterday I ran. Yesterday I swam, yesterday.", said=SAID) == (
+        '"Yesterday" = Friday 14 July 2023; "yesterday" = Friday 14 July 2023')

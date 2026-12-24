@@ -216,7 +216,12 @@ The message itself is unchanged, and the receipt's `date_notes` names the zone.
   travelling and those imported from a chat kept elsewhere.
 - Only conversation messages have notes. A document is dated by its import.
 - "Last week", "two weeks ago" and a bare "on Friday" are left alone, since they do not
-  say which days they mean.
+  say which days they mean. So is a time the reader could get wrong: "twenty-two years
+  ago", "2.5 years ago", "the last day of March".
+- "Today" and "tonight" have no note, though the stored UTC date can be the next day.
+- A message stored at exactly midnight UTC is taken to be dated by its day alone. A chat
+  export imported without its time zone is read as UTC, so give the zone when importing.
+- A note that does not fit the byte limit is left out before its passage is.
 
 `TextConversation(..., standing_directives=True)`, or `SCONE_CONVERSATIONS_DIRECTIVES=1`
 on a server, carries what a person asked of every answer. "Always use APA style when

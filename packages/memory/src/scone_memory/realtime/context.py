@@ -117,6 +117,17 @@ def _source(item: RecallItem, zone: tzinfo | None = None) -> dict[str, object]:
     return candidate
 
 
+def _fitting(item: RecallItem, zone: tzinfo | None, max_bytes: int,
+             block: Callable[[dict[str, object]], str]) -> dict[str, object] | None:
+    """The passage as evidence when the ``block`` it makes fits: with its
+    note, or without it, since the note must not cost the passage."""
+    dated = _source(item, zone)
+    for candidate in ([dated, _source(item)] if "dates" in dated else [dated]):
+        if len(block(candidate).encode()) <= max_bytes:
+            return candidate
+    return None
+
+
 def _note_event(found_by: dict[int, int], recalled: RecallResult) -> None:
     """Record which recall event returned each passage; the first to return one keeps it."""
     if recalled.event_id is None:
@@ -426,9 +437,10 @@ class MemoryContext:
             for item in overview_evidence(items, limit=len(items)):
                 if self._excluded(item, admit):
                     continue
-                candidate = _source(item, self._zone)
-                if len(_source_block([*usable, candidate], _overview_coverage(considered, has_more)).encode()) <= self._max_bytes:
-                    usable.append(candidate)
+                fitted = _fitting(item, self._zone, self._max_bytes,
+                    lambda source: _source_block([*usable, source], _overview_coverage(considered, has_more)))
+                if fitted is not None:
+                    usable.append(fitted)
                 if len(usable) == self._limit:
                     return OverviewResult(items, considered, has_more, cursor)
         return OverviewResult(items, considered, has_more, cursor)
@@ -911,11 +923,12 @@ class MemoryContext:
                 for item in items:
                     if self._excluded(item, admit) or item.text.strip() == query.strip():
                         continue
-                    candidate = _source(item, self._zone)
-                    if len(_source_block([*provisional_sources, candidate], coverage).encode()) > self._max_bytes:
+                    fitted = _fitting(item, self._zone, self._max_bytes,
+                        lambda source: _source_block([*provisional_sources, source], coverage))
+                    if fitted is None:
                         continue
                     provisional_items.append(item)
-                    provisional_sources.append(candidate)
+                    provisional_sources.append(fitted)
                     if len(provisional_items) == self._limit:
                         break
                 ranked_items = list(provisional_items)
@@ -1011,10 +1024,9 @@ class MemoryContext:
                 # Keep the best verbatim passage first when one fits. Structured
                 # evidence shares the existing byte budget, including JSON overhead.
                 for item in eligible:
-                    candidate = _source(item, self._zone)
-                    text = _source_block([candidate], coverage)
-                    if len(text.encode()) <= self._max_bytes:
-                        sources.append(candidate)
+                    fitted = _fitting(item, self._zone, self._max_bytes, lambda source: _source_block([source], coverage))
+                    if fitted is not None:
+                        sources.append(fitted)
                         selected_items.append(item)
                         break
                 record_budget = self._max_bytes if not sources else min(self._max_bytes,
@@ -1050,22 +1062,22 @@ class MemoryContext:
                 for item in sorted(eligible, key=lambda item: item.chunk_id in beyond_limit):
                     if item in selected_items or (item.chunk_id not in beyond_limit and len(sources) >= self._limit):
                         continue
-                    candidate = _source(item, self._zone)
-                    text = _source_block([*sources, candidate], coverage, claims, relations, paths)
-                    if len(text.encode()) <= self._max_bytes:
-                        sources.append(candidate)
+                    fitted = _fitting(item, self._zone, self._max_bytes,
+                        lambda source: _source_block([*sources, source], coverage, claims, relations, paths))
+                    if fitted is not None:
+                        sources.append(fitted)
                         selected_items.append(item)
                 if turns_shown:
                     placed = {item.chunk_id: n for n, item in enumerate(eligible)}
                     selected_items.sort(key=lambda item: placed[item.chunk_id])
-                    sources = [_source(item, self._zone) for item in selected_items]
+                    sources.sort(key=lambda source: placed[cast(int, source["chunk_id"])])
                 if adaptive_groups:
                     supplied_ids = ({f"chunk:{item.chunk_id}" for item in selected_items}
                                     | {f"fact:{claim['fact_id']}" for claim in claims})
                     omitted_groups = [group for group in adaptive_groups if not set(group).issubset(supplied_ids)]
                     omitted_members = {member for group in omitted_groups for member in group}
                     selected_items = [item for item in selected_items if f"chunk:{item.chunk_id}" not in omitted_members]
-                    sources = [_source(item, self._zone) for item in selected_items]
+                    sources = [source for source in sources if f"chunk:{source['chunk_id']}" not in omitted_members]
                     claims = [claim for claim in claims if f"fact:{claim['fact_id']}" not in omitted_members]
                     retained_fact_ids = {claim["fact_id"] for claim in claims if isinstance(claim["fact_id"], int)}
                     relations = [relation for relation in relations

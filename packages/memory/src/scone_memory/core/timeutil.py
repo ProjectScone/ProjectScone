@@ -89,6 +89,9 @@ def is_before_or_at(candidate: str, boundary: str) -> bool:
     return parse_rfc3339(candidate) <= parse_rfc3339(boundary)
 
 
+ZONE_SHAPE = r"[+-]\d\d:\d\d|[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*"
+
+
 def named_zone(name: object) -> tzinfo:
     """The time zone an IANA name (``Europe/Berlin``) or a fixed offset
     (``+02:00``) stands for."""

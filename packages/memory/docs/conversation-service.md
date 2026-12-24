@@ -435,7 +435,9 @@ zone the person is in, which a browser already knows. Recalled messages that say
 capability `time_zone: true` says the server uses it; send it only then, since a
 server from before it refuses the field. A name that is not a zone's
 shape is refused with HTTP 422; a zone this host does not know, or a server that
-uses none, opens the conversation and returns `time_zone: null`. It is part of the
+uses none, opens the conversation and returns `time_zone: null`, as a voice session
+does. The name is kept as sent, so a retry finds its conversation, and a server that
+later knows the zone uses it. It is part of the
 create command and stays for the conversation's life, resumption included. Journal
 schema 5 adds it; sessions from before have none.
 

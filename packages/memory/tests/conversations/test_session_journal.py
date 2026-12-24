@@ -218,7 +218,7 @@ def test_a_session_keeps_the_time_zone_it_was_opened_in(tmp_path):
         with pytest.raises(Conflict):
             journal.create("alpha", "new", time_zone="Asia/Tokyo")
         with pytest.raises(InvalidInput, match="time zone"):
-            journal.create("alpha", "other", time_zone="Lisbon")
+            journal.create("alpha", "other", time_zone="Lis bon")
 
 
 def test_a_journal_from_before_time_zones_keeps_its_sessions_and_replays(tmp_path):

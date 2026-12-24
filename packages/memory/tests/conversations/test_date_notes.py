@@ -12,7 +12,7 @@ from scone_memory.api.conversations import create_conversation_app
 from scone_memory.core.errors import InvalidInput
 from scone_memory.memory.engine import Record
 from scone_memory.realtime.context import MemoryContext
-from scone_memory.realtime.evidence_answer import _parse
+from scone_memory.realtime.evidence_answer import _parse, build_evidence_cards
 from scone_memory.realtime.review_evidence import prepare_review_evidence
 from scone_memory.realtime.text import TextConversation
 from scone_memory.retrieval.recall_scope import RecallScope
@@ -111,6 +111,33 @@ async def test_notes_are_inside_the_byte_bound_and_leave_the_fingerprints_alone(
     assert receipt["evidence_fingerprints"] == {str(row["chunk_id"]): hashlib.sha256(row["text"].encode()).hexdigest() for row in rows}
 
 
+async def test_a_note_that_does_not_fit_gives_way_and_its_passage_stays():
+    engine = await memory(said(DENTIST))
+    request, receipt = await prepared(engine)
+    room = receipt["context_bytes"]
+    for bound, dated in ((room, False), (room + 400, True)):
+        request, receipt = await prepared(engine, date_notes="America/Chicago", max_context_bytes=max(256, bound))
+        assert [("dates" in row, row["text"]) for row in sources(request)] == [(dated, DENTIST)]
+        evidence = await prepare_review_evidence(engine, "s", RecallScope.validated(), "now", request, receipt)
+        assert evidence is not None and await evidence.validate()
+
+
+async def test_a_record_with_an_impossible_time_does_not_cost_the_turn_its_evidence():
+    engine = await memory(said(DENTIST), Record("The dentist fitted the crown.", kind="conversation", source="old",
+                                                created_at="0001-01-01T00:00:00Z", metadata={"session_id": "old", "role": "user"}))
+    request, receipt = await prepared(engine, date_notes="America/Chicago")
+    assert receipt["status"] == "prepared"
+    assert {row["text"]: row.get("dates") for row in sources(request)} == {DENTIST: IN_CHICAGO, "The dentist fitted the crown.": None}
+
+
+async def test_an_evidence_card_carries_the_days_of_its_passage():
+    engine = await memory(said(DENTIST))
+    for zone, held in (("America/Chicago", True), (None, False)):
+        request, _ = await prepared(engine, date_notes=zone)
+        [card] = build_evidence_cards(request[0]["content"]).cards
+        assert DENTIST in card.text and (IN_CHICAGO in card.text) is held
+
+
 async def test_a_look_back_over_recent_chats_is_dated_too():
     request, receipt = await prepared(await memory(said(DENTIST)), "What have we discussed recently?", date_notes="America/Chicago")
     assert receipt["retrieval_mode"] == "overview"
@@ -207,6 +234,20 @@ async def test_a_runtime_that_cannot_date_messages_still_opens_the_chat(tmp_path
         session = (await opened(client, time_zone="America/Chicago")).json()
         await spoke(client, "/v1/conversations/" + session["session_id"], session["revision"], text=ASKED)
     assert session["time_zone"] is None and notes(model) == [None]
+
+
+@pytest.mark.parametrize("sent", ["America/Chicago", "Mars/Olympus"])
+@pytest.mark.parametrize("before, after", [(True, False), (False, True)], ids=["stopped-using-zones", "started-using-zones"])
+async def test_a_create_sent_again_finds_its_chat_whatever_the_server_now_does_with_zones(tmp_path, sent, before, after):
+    engine = await memory()
+    async with client_for(served(engine, tmp_path / "j.db", ScriptedModel(), client_time_zones=before)) as client:
+        first = (await opened(client, time_zone=sent)).json()
+    async with client_for(served(engine, tmp_path / "j.db", ScriptedModel(), client_time_zones=after)) as client:
+        again = await opened(client, time_zone=sent)
+        assert (again.status_code, again.json()["session_id"]) == (200, first["session_id"])
+        assert again.json()["time_zone"] == (sent if after and sent == "America/Chicago" else None)
+        listed = (await client.get("/v1/conversations")).json()["items"]
+        assert [item["time_zone"] for item in listed] == [again.json()["time_zone"]]
 
 
 async def test_a_time_zone_is_part_of_the_create_it_came_with(tmp_path):

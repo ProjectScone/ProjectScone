@@ -323,7 +323,8 @@ def _cards(material: _Material, max_cards: int, max_bytes: int) -> EvidenceCards
         covered.update(ids)
     for source in material.sources:
         if source.episode_id not in protected_episodes:
-            add("passage",[f"Recorded passage [chunk:{source.chunk_id}; episode:{source.episode_id}]\n{source.text}"],
+            dates = f"; {source.dates}" if source.dates else ""
+            add("passage",[f"Recorded passage [chunk:{source.chunk_id}; episode:{source.episode_id}{dates}]\n{source.text}"],
                 [f"chunk:{source.chunk_id}"])
             passage_quotes[proposals[-1].id] = (source.episode_id, source.text)
     retained: list[EvidenceCard] = []

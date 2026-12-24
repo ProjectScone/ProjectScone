@@ -244,7 +244,7 @@ async def _capture(memory: MemoryEngine, space: str, scope: RecallScope, session
         expected.update({key: episode.metadata[key] for key in ("project", "role") if key in episode.metadata})
         note = (said_note(chunk.text, created_at=chunk.created_at, zone=packet.zone)
                 if packet.zone is not None and episode.kind == "conversation" else None)
-        if note is not None:
+        if note is not None and "dates" in record:
             expected["dates"] = note
         proof = packet.graph_chunks.get(chunk_id)
         data = _mapping(proof.get("data")) if proof is not None else {}
