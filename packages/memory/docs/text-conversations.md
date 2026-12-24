@@ -158,7 +158,8 @@ person said is often one short sentence among long replies on the same subject,
 and the replies outrank it. Records with no such role add nothing, and in a
 conversation between two people, where one of them is recorded as `user`, it
 favours that one. Served text conversations take the four from the environment,
-on `scone serve` and on `scone serve-conversations --model-factory`:
+with `standing_directives` (below), on `scone serve` and on
+`scone serve-conversations --model-factory`:
 
 | Setting | Default | Range |
 |---|---|---|
@@ -166,6 +167,7 @@ on `scone serve` and on `scone serve-conversations --model-factory`:
 | `SCONE_CONVERSATIONS_CONTEXT_BYTES` | 8000 | 512..64000 |
 | `SCONE_CONVERSATIONS_SESSION_TURNS` | 0 | 0..4 |
 | `SCONE_CONVERSATIONS_PERSON_TURNS` | 0 | 0..20 |
+| `SCONE_CONVERSATIONS_DIRECTIVES` | 0 | 0 or 1 |
 
 The turns of the conversation being held are not recalled into it while the model
 still has them; a turn that has left its window can be. When they fill the search
@@ -190,12 +192,29 @@ better for every question: where recalled statements contradict each other, a
 model given more of them may answer from one side without saying so. Compare
 settings on your own questions before raising them.
 
-All four need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
+All five need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
 serving refuses them, and voice sessions and `POST /v1/openai/chat/completions`
 do not take them. Adaptive retrieval refuses session and person turns, and its own
 `SCONE_ADAPTIVE_MAX_EVIDENCE_BYTES` still bounds what it selects. Answer grounding
 refuses more than 32000 context bytes, because its check also reads the question
 and the recent history.
+
+`TextConversation(..., standing_directives=True)`, or `SCONE_CONVERSATIONS_DIRECTIVES=1`
+on a server, carries what a person asked of every answer. "Always use APA style when
+I ask about references" shares few words with "how should the bibliography look?", so
+recall rarely finds it. Each of the person's turns is read once it is stored, and a
+sentence that says it is an instruction or a preference ("always", "from now on",
+"whenever I ask", "I prefer") is recorded as a claim quoted from it. Those that hold
+go before every later turn in the space in a block of their own, at most 8000 bytes
+beside the recalled passages, newest kept first, and are left out of the claims shown
+with those passages; the receipt gives `directive_status`, `directive_fact_ids`, `directive_bytes` and how many were left out.
+
+- No model reads the turn, so an instruction put in other words is not found.
+- Turns stored before the setting was on are not read.
+- The block belongs to the space. People who share a space share it, and a
+  conversation with a recall scope neither records directives nor is shown any.
+- Assistant replies, documents and tool results are never read for directives.
+- Excluding or forgetting the claim takes it out of the block.
 
 `MemoryContext(..., neighbor_chunks=1)` and
 `TextConversation(..., neighbor_chunks=1)` optionally read one stored chunk on

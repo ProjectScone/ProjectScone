@@ -1,4 +1,5 @@
-"""SCONE_CONVERSATIONS_PASSAGES, _CONTEXT_BYTES, _SESSION_TURNS and _PERSON_TURNS set what a served text conversation recalls."""
+"""SCONE_CONVERSATIONS_PASSAGES, _CONTEXT_BYTES, _SESSION_TURNS, _PERSON_TURNS and _DIRECTIVES set what a served text
+conversation shows its model."""
 
 from __future__ import annotations
 
@@ -19,8 +20,10 @@ from scone_memory.runtime.config import Settings
 from scone_memory.runtime.conversation_context import build_context_options
 
 ALL = {"SCONE_CONVERSATIONS_PASSAGES": "12", "SCONE_CONVERSATIONS_CONTEXT_BYTES": "16000",
-       "SCONE_CONVERSATIONS_SESSION_TURNS": "1", "SCONE_CONVERSATIONS_PERSON_TURNS": "10"}
-OPTIONS = {"recall_limit": 12, "max_context_bytes": 16000, "session_turns": 1, "person_turns": 10}
+       "SCONE_CONVERSATIONS_SESSION_TURNS": "1", "SCONE_CONVERSATIONS_PERSON_TURNS": "10",
+       "SCONE_CONVERSATIONS_DIRECTIVES": "on"}
+OPTIONS = {"recall_limit": 12, "max_context_bytes": 16000, "session_turns": 1, "person_turns": 10,
+           "standing_directives": True}
 ADAPTIVE = {"SCONE_ADAPTIVE_RETRIEVAL": "1", "SCONE_ADAPTIVE_URL": "http://127.0.0.1:11434/v1",
             "SCONE_ADAPTIVE_MODEL": "assessor"}
 
@@ -46,7 +49,9 @@ def test_defaults_add_no_conversation_options():
     settings = Settings.from_env({})
     assert build_context_options(settings) == {}
     assert (settings.conversations_passages, settings.conversations_context_bytes,
-            settings.conversations_session_turns, settings.conversations_person_turns) == (5, 8000, 0, 0)
+            settings.conversations_session_turns, settings.conversations_person_turns,
+            settings.conversations_directives) == (5, 8000, 0, 0, False)
+    assert build_context_options(Settings()) == {}
 
 
 def test_the_environment_becomes_conversation_options(tmp_path):
@@ -66,6 +71,7 @@ def test_only_the_settings_changed_become_options(tmp_path, name, option):
     ("SCONE_CONVERSATIONS_SESSION_TURNS", "-1"), ("SCONE_CONVERSATIONS_SESSION_TURNS", "5"),
     ("SCONE_CONVERSATIONS_SESSION_TURNS", "1.5"), ("SCONE_CONVERSATIONS_PERSON_TURNS", "-1"),
     ("SCONE_CONVERSATIONS_PERSON_TURNS", "21"), ("SCONE_CONVERSATIONS_PERSON_TURNS", "all"),
+    ("SCONE_CONVERSATIONS_DIRECTIVES", "always"), ("SCONE_CONVERSATIONS_DIRECTIVES", "2"),
 ])
 def test_a_value_out_of_range_is_refused_by_name(tmp_path, name, value):
     with pytest.raises(InvalidInput, match=name):
@@ -77,6 +83,11 @@ def test_a_value_out_of_range_is_refused_by_name(tmp_path, name, value):
 def test_a_directly_built_setting_must_be_a_whole_number(tmp_path, field):
     with pytest.raises(InvalidInput, match="SCONE_CONVERSATIONS_"):
         Settings(conversations_journal=str(tmp_path / "j.db"), **{field: True})
+
+
+def test_a_directly_built_directives_setting_must_be_a_boolean(tmp_path):
+    with pytest.raises(InvalidInput, match="SCONE_CONVERSATIONS_DIRECTIVES"):
+        Settings(conversations_journal=str(tmp_path / "j.db"), conversations_directives="on")
 
 
 @pytest.mark.parametrize("name", list(ALL))
@@ -94,13 +105,18 @@ def test_tool_mode_chooses_what_it_reads(tmp_path, name):
         Settings.from_env({**tools, name: ALL[name]})
 
 
-@pytest.mark.parametrize("name", list(ALL)[2:])
+@pytest.mark.parametrize("name", list(ALL)[2:4])
 def test_adaptive_retrieval_takes_the_bounds_but_adds_no_turns(tmp_path, name):
     bounds = {name: ALL[name] for name in list(ALL)[:2]}
     assert build_context_options(Settings.from_env(environment(tmp_path, **ADAPTIVE, **bounds))) == {
         "recall_limit": 12, "max_context_bytes": 16000}
     with pytest.raises(InvalidInput, match="SCONE_ADAPTIVE_RETRIEVAL"):
         Settings.from_env(environment(tmp_path, **ADAPTIVE, **{name: ALL[name]}))
+
+
+def test_adaptive_retrieval_keeps_standing_directives(tmp_path):
+    settings = Settings.from_env(environment(tmp_path, **ADAPTIVE, SCONE_CONVERSATIONS_DIRECTIVES="1"))
+    assert build_context_options(settings) == {"standing_directives": True}
 
 
 def test_answer_grounding_keeps_room_for_the_question_and_history(tmp_path):
@@ -268,3 +284,81 @@ async def test_a_served_conversation_shows_what_the_person_said_among_long_repli
     context, episodes = await served_receipt(tmp_path, monkeypatch, records, "When is the lighthouse door repaint?", **changes)
     assert len(context["references"]) == 5
     assert (episodes[0] in {row["episode_id"] for row in context["references"]}) is stated
+
+
+ASKED = "Always use APA style when I ask about references."
+
+
+class Recorder(Model):
+    requests: list[str] = []
+
+    async def respond(self, messages):
+        Recorder.requests.append("\n".join(str(message["content"]) for message in messages))
+        yield TextDelta("Noted.")
+        yield ReplyCompleted()
+
+
+async def held_chats(tmp_path, monkeypatch, model, chats, **changes):
+    """The result of each of ``chats``' only turn, held one after another in the space its key opens."""
+    from scone_memory.api.__main__ import build_app
+
+    environ = {**environment(tmp_path, **model(tmp_path, monkeypatch), **changes), "SCONE_API_KEY": "",
+               "SCONE_API_KEYS": "ada-key:ada,bo-key:bo"}
+    if "SCONE_CONVERSATIONS_MODEL_FACTORY" in environ:
+        monkeypatch.setattr(sys.modules["recall_depth_provider"], "create", Recorder)
+    monkeypatch.setattr(Recorder, "requests", [])
+    engine, results = await memory_engine(), []
+    app = build_app(Settings.from_env(environ), engine)
+    try:
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://scone.test") as client:
+                for number, (key, text, extra) in enumerate(chats):
+                    headers = {"Authorization": f"Bearer {key}"}
+                    opened = await client.post("/v1/conversations", headers=headers, json={
+                        "request_id": f"chat-{number}", "capture": True, **({"persona": "helper"} if model is persona_model else {}), **extra})
+                    assert opened.status_code == 200, opened.text
+                    base = "/v1/conversations/" + opened.json()["session_id"]
+                    sent = await client.post(base + "/turns", headers=headers, json={
+                        "request_id": "turn", "text": text, "expected_revision": opened.json()["revision"]})
+                    assert sent.status_code == 202, sent.text
+                    async with asyncio.timeout(10):
+                        while (turn := (await client.get(base + "/turns/turn", headers=headers)).json())["status"] == "pending":
+                            await asyncio.sleep(0.01)
+                    assert turn["status"] == "completed", turn
+                    results.append(turn["result"])
+    finally:
+        await engine.close()
+    return results
+
+
+ON = {"SCONE_CONVERSATIONS_DIRECTIVES": "1"}
+LATER = "How should the bibliography look?"
+
+
+@pytest.mark.parametrize("model", [factory_model, saved_model, persona_model])
+async def test_an_instruction_given_in_one_served_chat_reaches_the_next(tmp_path, monkeypatch, model):
+    first, second = await held_chats(tmp_path, monkeypatch, model, [("ada-key", ASKED, {}), ("ada-key", LATER, {})], **ON)
+    assert first["directives"]["added"] == 1
+    assert second["memory_context"]["directive_status"] == "prepared"
+    assert len(second["memory_context"]["directive_fact_ids"]) == 1
+
+
+@pytest.mark.parametrize("changes, shown", [({}, False), (ON, True)], ids=["default", "on"])
+async def test_the_model_reads_a_standing_instruction_only_when_asked_to(tmp_path, monkeypatch, changes, shown):
+    results = await held_chats(tmp_path, monkeypatch, factory_model, [("ada-key", ASKED, {}), ("ada-key", LATER, {})], **changes)
+    assert ("Standing directives:" in Recorder.requests[1]) is shown
+    assert ("directives" in results[1], "directive_status" in results[1]["memory_context"]) == (shown, shown)
+
+
+async def test_one_spaces_instructions_never_reach_another(tmp_path, monkeypatch):
+    results = await held_chats(tmp_path, monkeypatch, factory_model, [("ada-key", ASKED, {}), ("bo-key", LATER, {})], **ON)
+    assert results[1]["memory_context"]["directive_status"] == "empty" and "APA" not in Recorder.requests[1]
+
+
+@pytest.mark.parametrize("model", [factory_model, saved_model, persona_model])
+async def test_a_chat_held_to_some_records_neither_reads_nor_shows_instructions(tmp_path, monkeypatch, model):
+    scope = {"recall_scope": {"where": {"team": "blue"}}}
+    results = await held_chats(tmp_path, monkeypatch, model, [
+        ("ada-key", ASKED, {}), ("ada-key", "Never mention the budget. " + LATER, scope), ("ada-key", LATER, {})], **ON)
+    assert "directives" not in results[1] and "directive_status" not in results[1]["memory_context"]
+    assert len(results[2]["memory_context"]["directive_fact_ids"]) == 1

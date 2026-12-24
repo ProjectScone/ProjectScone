@@ -138,8 +138,9 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
     deferred_capture owns background indexing for native text capture. Factories
     receive its deferred_capture keyword and must honor that contract. The
     capture_mode capability describes text; voice capture remains inline.
-    context_options (recall_limit, max_context_bytes, session_turns, person_turns) sets what each
-    text turn recalls; text runtime factories receive the keywords it holds.
+    context_options (recall_limit, max_context_bytes, session_turns, person_turns,
+    standing_directives) sets what each text turn shows its model; text runtime factories
+    receive the keywords it holds, without standing_directives where a recall scope is set.
     semantic_turn=True gives each voice session the lexical end-of-turn detector:
     a final transcript that stops mid-clause is held for the rest of the turn.
     voice_keypad (off, append or collect) lets the audio socket take the
@@ -512,6 +513,8 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
         # Follow-up queries (SCONE_FOLLOWUP_QUERIES) reach every text runtime the same way.
         conversation_options.update(followup or {})
         conversation_options.update(context_options or {})
+        if fixed.as_dict():
+            conversation_options.pop("standing_directives", None)
         if chosen is not None:
             runtime = chosen.text(engine, space, sid, **fixed.kwargs(), **conversation_options)
         else:

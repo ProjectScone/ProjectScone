@@ -1,4 +1,5 @@
-"""What a served text conversation recalls each turn: ranked passages, block bytes and the turns added to them."""
+"""What a served text conversation shows its model each turn: ranked passages, block bytes, the turns added to them
+and the person's standing directives."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -12,7 +13,8 @@ if TYPE_CHECKING:
     from .config import Settings
 
 CONTEXT_VARIABLES = ("SCONE_CONVERSATIONS_PASSAGES", "SCONE_CONVERSATIONS_CONTEXT_BYTES",
-                     "SCONE_CONVERSATIONS_SESSION_TURNS", "SCONE_CONVERSATIONS_PERSON_TURNS")
+                     "SCONE_CONVERSATIONS_SESSION_TURNS", "SCONE_CONVERSATIONS_PERSON_TURNS",
+                     "SCONE_CONVERSATIONS_DIRECTIVES")
 MAX_GROUNDED_CONTEXT_BYTES = 32000
 
 
@@ -20,12 +22,13 @@ def _changed(settings: Settings) -> dict[str, object]:
     chosen = {"recall_limit": (settings.conversations_passages, DEFAULT_PASSAGES),
               "max_context_bytes": (settings.conversations_context_bytes, DEFAULT_CONTEXT_BYTES),
               "session_turns": (settings.conversations_session_turns, 0),
-              "person_turns": (settings.conversations_person_turns, 0)}
+              "person_turns": (settings.conversations_person_turns, 0),
+              "standing_directives": (settings.conversations_directives, False)}
     return {option: value for option, (value, default) in chosen.items() if value != default}
 
 
 def validate_context_settings(settings: Settings) -> None:
-    passages, size, turns, person = CONTEXT_VARIABLES
+    passages, size, turns, person, directives = CONTEXT_VARIABLES
     for name, value, least, most in (
             (passages, settings.conversations_passages, 1, MAX_PASSAGES),
             (size, settings.conversations_context_bytes, MIN_CONTEXT_BYTES, MAX_CONTEXT_BYTES),
@@ -33,6 +36,8 @@ def validate_context_settings(settings: Settings) -> None:
             (person, settings.conversations_person_turns, 0, MAX_PASSAGES)):
         if type(value) is not int or not least <= value <= most:
             raise InvalidInput(f"{name} must be a whole number from {least} to {most}")
+    if type(settings.conversations_directives) is not bool:
+        raise InvalidInput(f"{directives} must be a boolean")
     if not _changed(settings):
         return
     if not settings.conversations_journal:
