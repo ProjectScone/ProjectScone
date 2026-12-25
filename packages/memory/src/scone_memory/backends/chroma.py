@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence
 from ..core.ports import VectorPoint
 from ..core.timeutil import epoch_seconds
 from .location import local_identity
+from .threads import write_in_thread
 from .validation import validate_vector
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ class ChromaVectorIndex:
                 raise ValueError(f"collection {self.collection_name!r} holds {stored}-d vectors, embedder makes {dim}-d")
             return col
 
-        self.collection = await asyncio.to_thread(_ensure)
+        self.collection = await write_in_thread(_ensure)
         self.dim = dim
 
     def _ready_collection(self) -> Collection:
@@ -100,7 +101,7 @@ class ChromaVectorIndex:
                 meta[f"meta_{key}"] = value
             metadatas.append(meta)
         embeddings: PyEmbeddings = [list(map(float, p.vector)) for p in points]
-        await asyncio.to_thread(
+        await write_in_thread(
             self._ready_collection().upsert,
             ids=[str(p.chunk_id) for p in points],
             embeddings=embeddings,
@@ -161,10 +162,10 @@ class ChromaVectorIndex:
     async def delete(self, chunk_ids: Sequence[int]) -> None:
         if not chunk_ids:
             return
-        await asyncio.to_thread(self._ready_collection().delete, ids=[str(int(c)) for c in chunk_ids])
+        await write_in_thread(self._ready_collection().delete, ids=[str(int(c)) for c in chunk_ids])
 
     async def drop(self) -> None:
-        await asyncio.to_thread(self.client.delete_collection, self.collection_name)
+        await write_in_thread(self.client.delete_collection, self.collection_name)
 
     async def close(self) -> None:
         return None
