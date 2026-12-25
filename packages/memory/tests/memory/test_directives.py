@@ -22,7 +22,7 @@ from scone_memory.memory import directives
 from scone_memory.memory.catalog import pending_distillation
 from scone_memory.memory.directives import (DIRECTIVE_PREFIX, INSTRUCTS, MAX_DIRECTIVE_CHARS, MAX_DIRECTIVES,
                                             MAX_TEXT_CHARS, MIN_BLOCK_BYTES, PREFERS, find_directives,
-                                            record_directives, standing_directives)
+                                            read_stored_turns, record_directives, standing_directives)
 
 from scone_memory.runtime.mcp_modules.registry import pending_episodes
 
@@ -309,6 +309,15 @@ async def test_a_directive_a_person_excluded_stays_out_when_it_is_said_again(eng
     assert await rows(engine) == []
 
 
+async def test_a_directive_a_person_excluded_stays_out_when_an_older_turn_says_it_too(engine):
+    older = await turn(engine, FRENCH)
+    await said(engine, FRENCH, 20)
+    await record_directives(engine, "s", older)
+    [fact] = await engine.facts("s")
+    await engine.exclude("s", fact.fact_id, "not wanted")
+    assert await rows(engine) == [] and (await engine.profile("s")).static_facts == []
+
+
 async def test_an_older_turn_read_later_keeps_the_directive_when_the_newer_is_forgotten(engine):
     older = await turn(engine, FRENCH)
     newer = await said(engine, FRENCH, 20)
@@ -361,30 +370,55 @@ async def test_a_directive_excluded_and_then_closed_starts_anew_when_it_is_said_
     assert await rows(engine) == [("2024-03-17", FRENCH)]
 
 
-async def test_closing_a_directive_in_one_space_leaves_the_one_it_is_merged_into(engine, monkeypatch):
+async def merged_from_another_space(engine) -> tuple[int, int]:
+    """The directive said on the 14th in one space and the 15th in another,
+    and the first merged into the second: the turns that say it, oldest first."""
     [other] = await engine.remember_many("t", [Record(FRENCH, kind="conversation", metadata={"role": "user"}, created_at="2024-03-14T10:00:00Z")])
     await record_directives(engine, "t", other.episode_id)
-    [closed] = await engine.facts("t")
-    await said(engine, FRENCH, 15)
-    with monkeypatch.context() as later:
-        later.setattr(engine, "clock", lambda: "2024-03-16T10:00:00.000Z")
-        await engine.close_fact("t", closed.fact_id, "in English there")
+    newer = await said(engine, FRENCH, 15)
     await engine.merge_space("t", into="s", confirm="t")
+    [older] = {fact.source_episode_id for fact in await engine.facts("s")} - {newer}
+    return older, newer
+
+
+async def restored_and_said_again(engine) -> tuple[int, int]:
+    first = await said(engine, FRENCH, 14)
+    archive = [record async for record in engine.export("s")]
+    await engine.forget("s", first)
+    await engine.import_records("s", archive, resurrect=True)
+    [older] = {fact.source_episode_id for fact in await engine.facts("s")} - {first}
+    return older, await said(engine, FRENCH, 15)
+
+
+@pytest.mark.parametrize("twice", [merged_from_another_space, restored_and_said_again])
+async def test_closing_the_directive_shown_ends_every_copy_of_it(engine, monkeypatch, twice):
+    await twice(engine)
     assert await rows(engine) == [("2024-03-15", FRENCH)]
-
-
-@pytest.mark.parametrize("excluded_in", ["s", "t"])
-async def test_a_directive_excluded_in_one_space_stays_out_once_it_is_merged_with_its_copy(engine, excluded_in):
-    [other] = await engine.remember_many("t", [Record(FRENCH, kind="conversation", metadata={"role": "user"}, created_at="2024-03-14T10:00:00Z")])
-    await record_directives(engine, "t", other.episode_id)
-    await said(engine, FRENCH, 15)
-    [unwanted] = await engine.facts(excluded_in)
-    await engine.exclude(excluded_in, unwanted.fact_id, "not wanted")
-    await engine.merge_space("t", into="s", confirm="t")
+    [shown_as] = (await standing_directives(engine, "s")).fact_ids
+    monkeypatch.setattr(engine, "clock", lambda: "2024-03-16T10:00:00.000Z")
+    await engine.close_fact("s", shown_as, "in English again")
     assert await rows(engine) == [] and (await engine.profile("s")).static_facts == []
-    [kept_out] = [fact for fact in await engine.facts("s", include_excluded=True) if fact.excluded]
-    await engine.include("s", kept_out.fact_id)
+    monkeypatch.setattr(engine, "clock", lambda: "2024-03-20T10:00:00.000Z")
+    await said(engine, FRENCH, 17)
+    assert await rows(engine) == [("2024-03-17", FRENCH)]
+
+
+@pytest.mark.parametrize("forgotten", [0, 1])
+async def test_forgetting_one_of_two_merged_turns_with_its_claims_leaves_the_other(engine, forgotten):
+    turns = await merged_from_another_space(engine)
+    await engine.forget("s", turns[forgotten], with_claims="exclude")
+    assert await rows(engine) == [(("2024-03-15", "2024-03-14")[forgotten], FRENCH)]
+    await engine.forget("s", turns[1 - forgotten], with_claims="exclude")
+    assert await rows(engine) == []
+
+
+async def test_a_turn_only_an_excluded_claim_names_holds_nothing_up(engine):
+    older, newer = await merged_from_another_space(engine)
+    [unwanted] = [fact for fact in await engine.facts("s") if fact.source_episode_id == older]
+    await engine.exclude("s", unwanted.fact_id, "not wanted")
     assert await rows(engine) == [("2024-03-15", FRENCH)]
+    await engine.forget("s", newer)
+    assert await rows(engine) == []
 
 
 async def test_a_chat_forgotten_and_imported_again_is_followed_again(engine):
@@ -429,6 +463,47 @@ async def test_forgotten_directives_do_not_crowd_the_profile_or_the_count(engine
     assert [fact.object for fact in (await engine.profile("s")).static_facts] == [FRENCH, "Lisbon"]
     block = await standing_directives(engine, "s", limit=1)
     assert (block.held, block.omitted) == (1, 0)
+
+
+async def test_a_profile_reads_the_directives_of_a_space_once(engine, monkeypatch):
+    monkeypatch.setattr("scone_memory.memory.catalog.MAX_PROFILE_CANDIDATES", 5)
+    for number in range(4):
+        await engine.assert_fact("s", "user", f"owns {number}", "a bike", valid_from="2024-03-20T10:00:00Z")
+    for number in range(30):
+        gone = await turn(engine, f"Always say it {number} times.")
+        await record_directives(engine, "s", gone)
+        await engine.forget("s", gone)
+    reads, read = [], engine.documents.facts_for
+    async def counted(*wanted):
+        reads.append(wanted)
+        return await read(*wanted)
+    monkeypatch.setattr(engine.documents, "facts_for", counted)
+    assert len((await engine.profile("s")).static_facts) == 4
+    assert len(reads) == 1
+
+
+async def test_reading_stored_turns_again_leaves_the_revision_alone(engine):
+    for key in ("first", "second", "third"):
+        await record_directives(engine, "s", await turn(engine, FRENCH, key=key))
+    before = await engine.documents.revision("s")
+    await read_stored_turns(engine, "s", apply=True)
+    assert await engine.documents.revision("s") == before
+
+
+def test_what_was_read_is_kept_for_a_bounded_number_of_turns(monkeypatch):
+    monkeypatch.setattr(directives, "_MAX_PARSED", 3)
+    monkeypatch.setattr(directives, "_PARSED", {})
+    for number in range(9):
+        directives._directives_in(f"Always say it {number} times.")
+    assert len(directives._PARSED) == 3
+
+
+def test_more_turns_than_one_chat_holds_are_each_read_once(monkeypatch):
+    texts = [f"Always say it {number} times." for number in range(3000)]
+    for text in texts:
+        directives._directives_in(text)
+    monkeypatch.setattr(directives, "find_directives", lambda text: pytest.fail("read again"))
+    assert all(directives._directives_in(text) for text in texts)
 
 
 async def test_no_text_of_a_turn_is_kept_once_it_is_read(engine):

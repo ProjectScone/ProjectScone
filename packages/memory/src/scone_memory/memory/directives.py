@@ -66,7 +66,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Optional
 
@@ -276,11 +276,13 @@ async def _keep_saying(engine: "MemoryEngine", space: str, fact: "Fact", episode
     if episode.episode_id in {fact.source_episode_id, *(again.source_episode_id for again in kept)}:
         return
     said = normalise_time(episode.created_at)
-    gone = [again.affirmation_id for again in kept if again.valid_from == said and again.source_episode_id is not None
-            and await engine.documents.get_episode(space, again.source_episode_id) is None]
+    then = [again for again in kept if again.valid_from == said]
+    for again in then:
+        if again.source_episode_id is None or await engine.documents.get_episode(space, again.source_episode_id) is not None:
+            return
     async with atomic(engine.documents):
-        if gone:
-            await store.drop_affirmations(space, gone)
+        if then:
+            await store.drop_affirmations(space, [again.affirmation_id for again in then])
         await store.add_affirmation(NewAffirmation(
             space=space, fact_id=fact.fact_id, valid_from=said, recorded_at=engine.clock(),
             source_episode_id=episode.episode_id, origin="extracted", quote=quote))
@@ -396,7 +398,7 @@ class _Saying:
 
 
 _PARSED: dict[bytes, frozenset[bytes]] = {}
-_MAX_PARSED = 1024
+_MAX_PARSED = 32_768
 
 
 def _digest(text: str) -> bytes:
@@ -429,11 +431,11 @@ async def _by_text(engine: "MemoryEngine", space: str, subject: str, predicate: 
 async def _standing(engine: "MemoryEngine", space: str, alike: Sequence["Fact"], when: str) -> tuple[_Saying, "Fact"] | None:
     """Of the claims ``alike`` in every word, the newest that holds, with the
     last turn that says it by ``when``: one still stored, and the person's.
-    None when no claim holds, when one that does is excluded, or when no such
-    turn is left. Closing a claim ended what was said before, so an older
-    saying cannot hold up a later claim."""
-    current = [fact for fact in alike if fact.status == "active" and fact.holds_at(when)]
-    if not current or any(fact.excluded for fact in current):
+    None when no claim holds or no such turn is left. Closing any of them
+    ended the directive as said until then, in every copy a merged or
+    restored space holds; excluding one takes out that copy and its turns."""
+    current = [fact for fact in alike if fact.status == "active" and not fact.excluded and fact.holds_at(when)]
+    if not current:
         return None
     until = parse_rfc3339(when)
     ended = max((parse_rfc3339(fact.valid_until) for fact in alike
@@ -441,13 +443,15 @@ async def _standing(engine: "MemoryEngine", space: str, alike: Sequence["Fact"],
     store = affirmation_store(engine.documents)
     sayings: set[_Saying] = set()
     for fact in alike:
+        if fact.excluded:
+            continue
         named = [(fact.valid_from, fact.source_episode_id)]
         if store is not None:
             named.extend((again.valid_from, again.source_episode_id)
                          for again in await store.affirmations(space, fact.fact_id))
         for said, episode_id in named:
             moment = parse_rfc3339(said)
-            if episode_id is None or moment > until or (fact not in current and ended is not None and moment < ended):
+            if episode_id is None or moment > until or (ended is not None and moment < ended):
                 continue
             sayings.add(_Saying(said, episode_id))
     newest = max(current, key=lambda fact: (fact.valid_from, fact.fact_id))
@@ -459,13 +463,12 @@ async def _standing(engine: "MemoryEngine", space: str, alike: Sequence["Fact"],
     return None
 
 
-async def still_said(engine: "MemoryEngine", space: str, facts: Sequence["Fact"]) -> list["Fact"]:
+async def still_said(engine: "MemoryEngine", space: str, facts: Sequence["Fact"]) -> AsyncIterator["Fact"]:
     """``facts`` with each directive once, and without those no stored turn
     of the person's still says, whoever wrote them. Every other claim is
-    kept as it is."""
+    kept as it is. Each is read only when it is asked for."""
     when = engine.clock()
     slots: dict[tuple[str, str], dict[str, list["Fact"]]] = {}
-    kept: list["Fact"] = []
     for fact in facts:
         if is_directive(fact):
             slot = (fact.subject, fact.predicate)
@@ -474,8 +477,7 @@ async def still_said(engine: "MemoryEngine", space: str, facts: Sequence["Fact"]
             standing = await _standing(engine, space, slots[slot].get(fact.object, ()), when)
             if standing is None or standing[1].fact_id != fact.fact_id:
                 continue
-        kept.append(fact)
-    return kept
+        yield fact
 
 
 def _render(shown: Sequence[tuple[_Saying, "Fact"]], held: int) -> str:
