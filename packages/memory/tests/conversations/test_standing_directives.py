@@ -226,8 +226,8 @@ async def lighthouse(engine, *texts, notes=0):
     return added
 
 
-async def shown(engine, **options):
-    return await MemoryContext(engine, "alpha", "now", **options).prepare([{"role": "user", "content": "How do the lighthouse references look?"}])
+async def shown(engine, space="alpha", **options):
+    return await MemoryContext(engine, space, "now", **options).prepare([{"role": "user", "content": "How do the lighthouse references look?"}])
 
 
 async def test_a_directive_in_the_block_is_not_repeated_among_the_claims(engine):
@@ -254,12 +254,12 @@ async def test_directives_leave_the_passages_their_bytes(engine):
 
 async def test_directives_alone_change_nothing_else_the_model_is_shown(engine):
     await lighthouse(engine, APA, PLAIN, notes=12)
-    plain = await MemoryEngine(InMemoryDocumentStore(), InMemoryVectorIndex(), HashEmbedder()).open()
-    await plain.remember_many("alpha", [
+    await engine.remember_many("beta", [
         Record(episode.content, kind=episode.kind, source=episode.source, metadata=dict(episode.metadata), created_at=episode.created_at)
         for episode in reversed(await engine.documents.recent_episodes("alpha", 100))])
+    assert await directive_facts(engine) and not await directive_facts(engine, "beta")
     request, _ = await shown(engine, standing_directives=True, limit=20, max_context_bytes=3000)
-    wanted, _ = await shown(plain, limit=20, max_context_bytes=3000)
+    wanted, _ = await shown(engine, "beta", limit=20, max_context_bytes=3000)
     assert [source["text"] for source in evidence(request)["sources"]] == [source["text"] for source in evidence(wanted)["sources"]]
     assert evidence(request)["coverage"] == evidence(wanted)["coverage"]
 
