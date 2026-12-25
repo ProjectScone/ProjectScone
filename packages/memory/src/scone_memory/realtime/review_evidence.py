@@ -40,7 +40,15 @@ class PreparedReviewEvidence:
         return await self._validator()
 
 
+class EvidenceChanged(ValueError):
+    """The space was written to since the evidence was prepared."""
+
+
 class _Changed(ValueError):
+    pass
+
+
+class _Written(_Changed):
     pass
 
 
@@ -201,7 +209,7 @@ async def _capture(memory: MemoryEngine, space: str, scope: RecallScope, session
                    packet: _Packet, admit_turn_ids: frozenset[str] = frozenset()) -> tuple[str, ...]:
     documents = memory.documents
     if await documents.revision(space) != packet.revision:
-        raise _Changed()
+        raise _Written()
     boundary = memory.clock()
     parse_rfc3339(boundary)
     scope_filter = TextFilter(**scope.kwargs())
@@ -284,7 +292,7 @@ async def _capture(memory: MemoryEngine, space: str, scope: RecallScope, session
             raise _Changed()
         snapshots.append(_json(link.model_dump(mode="json")))
     if await documents.revision(space) != packet.revision:
-        raise _Changed()
+        raise _Written()
     return tuple(snapshots)
 
 
@@ -311,6 +319,8 @@ async def prepare_review_evidence(memory: MemoryEngine, space: str, scope: Recal
         raise
     except TimeoutError:
         raise TimeoutError(_ERROR) from None
+    except _Written:
+        raise EvidenceChanged(_ERROR) from None
     except Exception:
         raise ValueError(_ERROR) from None
 
