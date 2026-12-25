@@ -6,13 +6,13 @@ import json
 import re
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.types import Message, Send
+from fastapi.responses import JSONResponse, Response
 
 from ..agents.history_models import AgentHistoryPage
 from ..agents.run_service import AgentRunService
 from ..agents.workflow import WorkflowError
 from .agent_runs import _failure, _response
+from .responses import EventStreamResponse
 
 STREAM_SECONDS = 30.0
 POLL_SECONDS = 0.5
@@ -114,25 +114,9 @@ async def _within(verify: float, window: float,
     return page
 
 
-class _HistoryResponse(StreamingResponse):
+class _HistoryResponse(EventStreamResponse):
     def __init__(self, output: AsyncGenerator[str, None]) -> None:
-        self._history_output = output
-        super().__init__(output, media_type='text/event-stream', headers={
-            'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff',
-        })
-
-    async def stream_response(self, send: Send) -> None:
-        async def bounded_send(message: Message) -> None:
-            # A client that stops reading cannot retain an observer indefinitely.
-            async with asyncio.timeout(SEND_SECONDS):
-                await send(message)
-
-        try:
-            await super().stream_response(bounded_send)
-        finally:
-            # StreamingResponse does not close a suspended iterator after a send
-            # failure. Ours owns no execution, but still releases it immediately.
-            await self._history_output.aclose()
+        super().__init__(output, send_seconds=SEND_SECONDS)
 
 
 def mount_agent_history_routes(

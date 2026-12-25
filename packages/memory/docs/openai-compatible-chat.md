@@ -29,7 +29,7 @@ that can set a base URL and a bearer key, is the client.
 ## What happens to a request
 
 `POST /v1/openai/chat/completions` reads `model`, `messages` and, optionally,
-`stream` (false only), `temperature`, `max_tokens`, `max_completion_tokens`,
+`stream`, `stream_options`, `temperature`, `max_tokens`, `max_completion_tokens`,
 `top_p`, `stop`, `presence_penalty`, `frequency_penalty`, `seed` and `user`.
 
 1. **Recall.** The latest message must be a nonblank user message. It is the
@@ -140,6 +140,41 @@ answered, so `scone.capture` says which message was not kept and
 `error_type` says why. If the key's access is withdrawn while the model
 answers, the request is a 401 and nothing is kept.
 
+## Streaming
+
+With `stream: true` the reply comes as server-sent `chat.completion.chunk` events
+while the model writes it: one with the `assistant` role, one per piece of text, a
+last one with `finish_reason` `stop`, then `data: [DONE]`. The last chunk carries the
+`scone` record described above, so a client reads it from there:
+
+```python
+for chunk in client.chat.completions.create(model="gpt-4o", messages=messages, stream=True):
+    print(chunk.choices[0].delta.content or "", end="")
+print(chunk.model_extra["scone"]["capture"]["status"])
+```
+
+- **Headers** are sent with the first text, so they say what was recalled but not what
+  was kept: `X-Scone-Capture-Status` is absent, and `scone.capture` says it.
+- **The turn is kept before the last chunk**, once the model has finished. A client
+  that leaves after that point does not undo it. One that leaves before then, even
+  before any text, stops the model, and neither the question nor the part of the reply
+  it saw is kept.
+- **A model that fails before any text** is a 502, as without `stream`. One that
+  breaks off later ends the stream with `data: {"error": {"message": ..., "type":
+  "server_error"}}` and no `[DONE]`, which OpenAI SDKs raise as an `APIError`; nothing
+  is kept. A reply the provider cut short, at a length limit or by a content filter,
+  counts as broken off. Without `stream` the route is not told, and returns and keeps
+  what came.
+- **The key is checked before each piece.** If its access is withdrawn, no more text is
+  sent, the stream ends with an `authentication_error`, and nothing is kept.
+- `stream_options` is accepted and named in `scone.not_forwarded`: nothing counted
+  tokens, so there is no usage chunk.
+- A client that takes more than 30 seconds to read one event loses the rest of the
+  reply: the model is stopped, nothing is kept, and the stream ends without `[DONE]`.
+
+A host's own model streams when it has `stream(system, user)`, an async generator of
+text; one with only `complete` answers in one piece.
+
 ## Sessions
 
 `X-Scone-Session` (1..121 letters, digits, `.`, `_`, `:` or `-`) names the
@@ -175,7 +210,6 @@ not the 400 OpenAI's own service returns; OpenAI SDKs raise it as an
 
 | Refused | Status |
 |---|---|
-| `stream: true` — streaming is not supported in this version | 422 |
 | no messages, or a conversation that does not end with a nonblank user message | 422 |
 | a body over 256,000 bytes, declared or streamed, before it is parsed | 422 |
 | a message over 32,000 bytes of text, or more than 200 messages | 422 |

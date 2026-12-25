@@ -41,6 +41,10 @@ def _thinking_options(think: bool | None) -> dict[str, str]:
     return {'reasoning_effort': 'medium' if think else 'none'}
 
 
+def _prompts(system: str, user: str) -> list[dict[str, str]]:
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
 def _log_finished(
     call_id: str, model: str, mode: str, started: float, outcome: str,
     exception_type: Optional[str] = None, first_token_ms: Optional[float] = None,
@@ -80,6 +84,16 @@ class StructuredChatModel(Protocol):
 
     async def complete_structured(self, system: str, user: str, schema: dict[str, object]) -> str:
         """Return a complete JSON response constrained by ``schema``."""
+        ...
+
+
+@runtime_checkable
+class StreamingChatModel(Protocol):
+    """Optional provider capability; ordinary ChatModel adapters need not implement it."""
+
+    def stream(self, system: str, user: str) -> AsyncGenerator[str, None]:
+        """The assistant's text in pieces, as it is written. It ends only when
+        the provider finished the reply; one that broke off raises."""
         ...
 
 
@@ -128,10 +142,7 @@ class OpenAICompatibleChat:
     def _body(self, system: str, user: str) -> dict[str, object]:
         body: dict[str, object] = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
+            "messages": _prompts(system, user),
             "temperature": self.temperature,
         }
         body.update(_thinking_options(self.think))
@@ -139,6 +150,24 @@ class OpenAICompatibleChat:
 
     async def complete(self, system: str, user: str) -> str:
         return await self._request(self._body(system, user))
+
+    async def stream(self, system: str, user: str) -> AsyncGenerator[str, None]:
+        """The reply ``complete`` asks for, in pieces as the server writes them."""
+        from ..realtime.events import TextDelta
+
+        model = OpenAICompatibleTextModel(self.base_url, self.model, api_key=self.api_key,
+                                          temperature=self.temperature, think=self.think, timeout=self.timeout,
+                                          transport=self.transport, trust_env=self.trust_env)
+        events = model.respond(_prompts(system, user))
+        try:
+            async for event in events:
+                if isinstance(event, TextDelta):
+                    yield event.text
+        finally:
+            try:
+                await events.aclose()
+            finally:
+                await model.aclose()
 
     async def complete_structured(
         self, system: str, user: str, schema: dict[str, object], *, max_tokens: int = 2048,
@@ -342,6 +371,8 @@ class OpenAICompatibleTextModel:
                         chunk_text = (choice.get("delta") or {}).get("content")
                     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
                         raise ChatError(f"malformed chat stream chunk: {type(e).__name__}") from e
+                    if chunk_text and not isinstance(chunk_text, str):
+                        raise ChatError(f"chat stream content is {type(chunk_text).__name__}, not text")
                     if chunk_text:
                         yield TextDelta(chunk_text)
                     finish = choice.get("finish_reason")

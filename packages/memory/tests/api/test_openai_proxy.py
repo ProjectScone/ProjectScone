@@ -333,9 +333,9 @@ def refused(response, status: int = 422) -> str:
     return response.json()["error"]
 
 
-def test_stream_is_refused_in_this_version(host):
-    assert "stream" in refused(host.ask([user(QUESTION)], stream=True))
-    assert host.ask([user(QUESTION)], stream=False).status_code == 200
+def test_stream_false_is_answered_whole(host):
+    response = host.ask([user(QUESTION)], stream=False)
+    assert response.status_code == 200 and response.json()["object"] == "chat.completion"
     assert len(host.chat.calls) == 1
 
 
