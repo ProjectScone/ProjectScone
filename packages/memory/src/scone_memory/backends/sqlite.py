@@ -752,10 +752,11 @@ class SqliteDocumentStore:
     async def update_fact(self, fact: Fact) -> None:
         cur = self.conn.execute(
             "UPDATE facts SET object = ?, confidence = ?, valid_from = ?, valid_until = ?, status = ?,"
-            " closed_reason = ?, origin = ?, excluded_reason = ?, superseded_by = ? WHERE id = ? AND space = ?",
+            " closed_reason = ?, source_episode_id = ?, origin = ?, excluded_reason = ?, superseded_by = ? WHERE id = ? AND space = ?",
             (
                 fact.object, fact.confidence, fact.valid_from, fact.valid_until, fact.status,
-                fact.closed_reason, fact.origin, fact.excluded_reason, fact.superseded_by, fact.fact_id, fact.space,
+                fact.closed_reason, fact.source_episode_id, fact.origin, fact.excluded_reason, fact.superseded_by,
+                fact.fact_id, fact.space,
             ),
         )
         self._commit()

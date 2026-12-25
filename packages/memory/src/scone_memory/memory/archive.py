@@ -12,7 +12,7 @@ from itertools import chain
 from typing import Optional
 
 from ..backends.blobs import BlobStore
-from . import attachment_archive, archive_supersession, archive_inventory
+from . import attachment_archive, archive_supersession, archive_inventory, archive_returns
 from ..core import forget_after
 from ..core.timeutil import parse_rfc3339
 from ..core.affirmations import Affirmation, NewAffirmation, affirmation_store
@@ -181,6 +181,8 @@ async def import_records(runtime: ArchiveRuntime, space: str, records: Iterable[
     summary = ImportSummary()
     episodes: list[Record] = []
     source_ids: list[Optional[int]] = []
+    kept: list[archive_returns.Archived | None] = []
+    left: list[archive_returns.Archived] = []
     facts: list[Mapping] = []
     links: list[Mapping] = []
     affirmations: list[Mapping] = []
@@ -204,14 +206,19 @@ async def import_records(runtime: ArchiveRuntime, space: str, records: Iterable[
             # Forgetting was a decision; an archive that carries the
             # forgotten content does not undo it unless told to.
             digest = episode.content_hash or content_hash(space, episode.content, episode.dedup_key)
+            archived = None if record.get("episode_id") is None else archive_returns.Archived(
+                int(record["episode_id"]), digest, episode.content)
             if not resurrect and await runtime.documents.tombstone_by_hash(space, digest) is not None:
                 summary.tombstoned += 1
+                left.extend([] if archived is None else [archived])
                 continue
             if overdue(episode, runtime.clock()):
                 summary.past_forget_after += 1
+                left.extend([] if archived is None else [archived])
                 continue
             episodes.append(episode)
             source_ids.append(record.get("episode_id"))
+            kept.append(archived)
         elif kind == "fact":
             facts.append(dict(record))
         elif kind == "fact_link":
@@ -246,33 +253,34 @@ async def import_records(runtime: ArchiveRuntime, space: str, records: Iterable[
             if transfer is not None:
                 assert runtime.blobs is not None
                 summary.attachment_links += await transfer.link(runtime.blobs, space, int(old_id), added.episode_id)
+    forgotten = archive_returns.forgotten_ids(await runtime.documents.list_tombstones(space))
+    gone = {episode_id for ids in forgotten.values() for episode_id in ids}
+    back = await archive_returns.came_back(runtime.documents, space, forgotten, (
+        (archived, added) for archived, added in zip(kept, imported) if archived is not None))
+    left.extend(back.replaced)
+    for archived in back.replaced:
+        id_map.pop(archived.episode_id, None)
+    claims = [_archived_claim(f, space, id_map) for f in facts]
+    if back.own or back.alike:
+        await archive_returns.take_back(runtime.documents, space, back, {
+            _fact_identity(claim): claim.excluded_reason for claim in claims}, {
+            (int(again["fact_id"]), normalise_time(str(again["valid_from"])), id_map[int(again["source_episode_id"])])
+            for again in affirmations if again.get("source_episode_id") in id_map}, _fact_identity)
     destination_facts = (await archive_supersession.inventory(runtime.documents, space) if supersessions
                          else await runtime.documents.list_facts(space, include_closed=True))
     existing = {_fact_identity(f): f.fact_id for f in destination_facts}
+    known = await archive_returns.known_ids(runtime.documents, space, left, forgotten)
     # Fact ids are store-local too: a link's ends are remapped through
     # the ids this import produced or found already present.
     fact_map: dict[int, int] = {}
     prepared: list[tuple[Mapping, NewFact]] = []
-    for f in facts:
+    for f, new in zip(facts, claims):
         source = f.get("source_episode_id")
-        new = NewFact(
-            space=space,
-            subject=normalise_term(str(f["subject"]), "subject"),
-            predicate=normalise_term(str(f["predicate"]), "predicate"),
-            object=str(f["object"]),
-            valid_from=normalise_time(str(f["valid_from"])),
-            confidence=float(f.get("confidence", 1.0)),
-            valid_until=normalise_time(str(f["valid_until"])) if f.get("valid_until") else None,
-            status=str(f.get("status", "active")),
-            closed_reason=f.get("closed_reason"),
-            source_episode_id=id_map.get(int(source)) if source is not None else None,
-            origin=str(f.get("origin", "stated")),
-            excluded_reason=f.get("excluded_reason"),
-            superseded_by=None,  # Restored after all destination fact IDs are known.
-            quote=f.get("quote"),
-        )
-        if new.status not in STATUSES or new.origin not in ORIGINS:
-            raise InvalidInput(f"fact record has status {new.status!r} and origin {new.origin!r}")
+        if source is not None and int(source) not in id_map:
+            new = _as_held(new, known.get(int(source), ()), existing) or new
+            if int(source) not in known and int(source) in gone:
+                same = _as_held(new, [int(source)], existing)
+                new = same if same is not None and existing[_fact_identity(same)] == f.get("fact_id") else new
         prepared.append((f, new))
     archive_supersession.preflight(supersessions, prepared, destination_facts, _fact_identity)
     for f, new in prepared:
@@ -352,6 +360,37 @@ def _fact_identity(fact: Fact | NewFact) -> tuple:
         fact.status, fact.closed_reason, fact.confidence,
         fact.source_episode_id, fact.origin, fact.quote,
     )
+
+
+def _archived_claim(f: Mapping, space: str, id_map: Mapping[int, int]) -> NewFact:
+    """An archived claim as this space would store it, naming its episode by
+    the id it has here."""
+    source = f.get("source_episode_id")
+    new = NewFact(
+        space=space,
+        subject=normalise_term(str(f["subject"]), "subject"),
+        predicate=normalise_term(str(f["predicate"]), "predicate"),
+        object=str(f["object"]),
+        valid_from=normalise_time(str(f["valid_from"])),
+        confidence=float(f.get("confidence", 1.0)),
+        valid_until=normalise_time(str(f["valid_until"])) if f.get("valid_until") else None,
+        status=str(f.get("status", "active")),
+        closed_reason=f.get("closed_reason"),
+        source_episode_id=id_map.get(int(source)) if source is not None else None,
+        origin=str(f.get("origin", "stated")),
+        excluded_reason=f.get("excluded_reason"),
+        superseded_by=None,  # Restored after all destination fact IDs are known.
+        quote=f.get("quote"),
+    )
+    if new.status not in STATUSES or new.origin not in ORIGINS:
+        raise InvalidInput(f"fact record has status {new.status!r} and origin {new.origin!r}")
+    return new
+
+
+def _as_held(new: NewFact, episode_ids: Iterable[int], existing: Mapping[tuple, int]) -> NewFact | None:
+    """The claim as the space holds it already, naming one of ``episode_ids``."""
+    claims = (dataclasses.replace(new, source_episode_id=episode_id) for episode_id in episode_ids)
+    return next((claim for claim in claims if _fact_identity(claim) in existing), None)
 
 
 def _without_capture_indexing(record: Record) -> Record:

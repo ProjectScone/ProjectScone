@@ -62,6 +62,18 @@ content refuse; import does not silently rename or relabel evidence. A forgotten
 episode does not regain its attachments unless `resurrect=True` was explicitly
 requested. The tombstone itself remains.
 
+A restored episode has a new id. Claims still here that name it as it was forgotten
+name the new one, instead of being stored a second time, and so do the restatements
+the archive holds. The tombstone says which episode came back. A keyed episode, and one
+the archive has under another id because it came from another store or was restored
+before, takes back only the claims the archive holds, so a page never takes the claims
+of another version of it.
+
+A claim excluded because its episode was forgotten is shown again when that episode
+comes back; one a person excluded, or the archive keeps out, is not. A link between
+claims goes on naming the forgotten episode. Without `resurrect=True` those claims stay
+as they are, excluded ones included, and the archive adds no second copy of them.
+
 A failure is reported, but the import is **not a transaction across stores**.
 Bytes or episodes can remain after a later operation fails. Retry the same archive
 to deduplicate completed writes and repair missing links. Do not delete the source
