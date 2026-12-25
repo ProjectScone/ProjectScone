@@ -219,6 +219,10 @@ The message itself is unchanged, and the receipt's `date_notes` names the zone.
   say which days they mean. So is a time the reader could get wrong: "twenty-two years
   ago", "2.5 years ago", "the last day of March".
 - "Today" and "tonight" have no note, though the stored UTC date can be the next day.
+- Words that may belong to a longer or a different time have no note, even where the
+  meaning is plain: "over a year ago", "she came over two days ago", "happier than a year
+  ago", "the last two weeks in bed". A few rare phrases still get a wrong one, such as
+  "the year before last year" and "last month in 2019".
 - A message stored at exactly midnight UTC is taken to be dated by its day alone. A chat
   export imported without its time zone is read as UTC, so give the zone when importing.
 - A note that does not fit the byte limit is left out before its passage is. Notes that do
@@ -253,12 +257,17 @@ with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
   and the profile, unless another stored turn says the same. Saying it again brings it
   back. The claim itself stays in the ledger as other claims do; forgetting with
   `with_claims=exclude` takes it out of recall. A claim excluded that way, or by you,
-  stays out however often it is said again, and after its space is merged with one that
-  holds the same directive, until you include it.
+  stays out however often it is said again, until you include it.
 - Closing the claim ends the directive as of then: saying it again starts it anew, and
   forgetting that later turn does not bring the earlier one back.
-- Of three or more turns with the same sentence and the same recorded time, two are
-  remembered as having said it.
+- Merging two spaces that hold the same directive, or restoring an archive over one, leaves
+  a claim from each. The directive is shown once, and closing either claim ends it, but
+  excluding one leaves the other. A directive closed in one space and last said before then
+  in the other is closed once they are merged.
+- Of several turns with the same sentence and the same recorded time, one may be all that is
+  remembered as having said it. If that one is forgotten, or an archive brings back a
+  forgotten turn, `scone-memory --space SPACE directives --apply` finds what the stored
+  turns say again.
 - A turn read for directives is still read for facts when claims are distilled.
 
 `MemoryContext(..., neighbor_chunks=1)` and

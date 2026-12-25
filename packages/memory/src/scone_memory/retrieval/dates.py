@@ -55,11 +55,10 @@ _COUNT_BEFORE = re.compile(
     + r"|\b" + _ANY_COUNT + r"\s*(?:" + _DASH + r"|,)\s*"
     + r"|\b" + _ANY_COUNT + r"\s+(?:or|to)\s+"
     + r"|\b(?:" + _LARGER + r")\s+(?:(?:and|plus|&)\s+)?"
-    + r"|\b" + _ANY_COUNT + r"\s+(?:day|week|month|year|decade|wk|mo|mth|yr)s?\.?,?\s+(?:(?:and|plus|&)\s+)?"
+    + r"|\b" + _ANY_COUNT + r"\s*(?:(?:day|week|month|year|decade)s?|(?:wk|mo|mth|yr)s?\.?),?\s+(?:(?:and|plus|&)\s+)?"
     + r"|\b(?:point|half|quarters?(?:\s+of)?|over|under|than|almost|nearly)\s+)$")
 _WHOSE = re.compile(r"\b(?:my|our|your|his|its|their)\s+$")
 _THE = re.compile(r"\bthe\s+$")
-_UNTIL_NOW = re.compile(r"\b(?:in|over|for|during|within|throughout)\s+$")
 _PART_OF = re.compile(r"\s+of\b(?!\s+course\b)")
 _BEFORE = re.compile(r"\s+before\b")
 _PLACED = re.compile(r"\s+(?:in|at|on)\b")
@@ -67,7 +66,7 @@ _AGO = re.compile(r"\s+ago\b")
 _NEARBY = 40
 
 _MONTH = "(?P<{}>" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.?"
-_IN_A_MONTH = re.compile(r"\s+in\s+(?:" + "|".join(_MONTHS) + r")\b")
+_IN_A_MONTH = re.compile(r"\s+(?:in|of)\s+(?:" + "|".join(_MONTHS) + r")\b")
 _COUNT = r"(?P<count>\d{1,3}|" + "|".join(_COUNTS) + ")"
 _UNIT = r"(?P<unit>day|week|month|year)s?"
 _ORDINAL = r"(?:st|nd|rd|th)?"
@@ -272,7 +271,7 @@ def _part_of_a_longer_time(match: re.Match[str], text: str) -> bool:
     if kind == "next_to":
         return False
     after = text[match.end():match.end() + _NEARBY]
-    if kind == "past" and _AGO.match(after):
+    if kind == "past" and (_AGO.match(after) or _IN_A_MONTH.match(after)):
         return True
     if "last" not in match.group().split():
         return False
@@ -284,7 +283,7 @@ def _part_of_a_longer_time(match: re.Match[str], text: str) -> bool:
         return False
     if match.groupdict()["ounit"] == "day" or _BEFORE.match(after):
         return True
-    return _PLACED.match(after) is not None and _UNTIL_NOW.search(before) is None
+    return _PLACED.match(after) is not None
 
 
 def _day_of(said: str | datetime | date) -> date:

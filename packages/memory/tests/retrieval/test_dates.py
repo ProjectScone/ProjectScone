@@ -207,7 +207,7 @@ def test_days_are_described_as_a_day_a_month_a_year_or_a_span(start, end, words)
     "My last two weeks there were hard.", "My last year of school was fun.", "His last month was hard.",
     "I left 1 yr 2 months ago.", "I left a year & 2 months ago.", "I left a year plus two months ago.", "I left 3 wks 2 days ago.",
     "It broke 10 - 15 days ago.", "It broke 2\N{MINUS SIGN}3 days ago.", "It broke two, three days ago.",
-    "It broke a dozen and two days ago.", "I left a decade and two years ago.", "We met over a year ago.", "We met less than a month ago.",
+    "It broke a dozen and two days ago.", "I left a decade and two years ago.", "We met over a year ago.", "I aged ten years in the last year in office.", "Over the last two weeks in Rome I walked.", "We married 2yrs 3 months ago.", "It rained for the past two weeks of March.", "We met less than a month ago.",
     "We met more than two years ago.", "The last two days in Rome were hot.", "I hated the last three months at Acme.",
     "The last week before the wedding was wild.", "We met the last Friday before Christmas.",
     "We met on the last Friday of the month.", "We met on the last Friday in May.", "Memorial Day is last Monday in May.", "Our last Friday together was sad."])
@@ -226,8 +226,8 @@ def test_words_that_are_part_of_a_longer_time_are_not_dated(message):
     ("It took a day and yesterday it was done.", "yesterday"),
     ("I went to work this month 3 days ago.", "3 days ago"), ("This week, two days ago, I fell.", "two days ago"),
     ("He is 30 and two days ago he left.", "two days ago"), ("The trip - two years ago - was great.", "two years ago"),
-    ("I shipped it in the last month at work.", "the last month"), ("I loved the past two weeks of rain.", "the past two weeks"),
-    ("I saw him last Friday of course.", "last Friday"), ("Over the last two weeks in Rome I walked.", "the last two weeks")])
+    ("I worked there for a year. Two months ago I left.", "Two months ago"), ("I loved the past two weeks of rain.", "the past two weeks"),
+    ("I saw him last Friday of course.", "last Friday")])
 def test_words_beside_a_time_leave_it_dated(message, words):
     assert [found.words for found in relative_dates(message, said=SAID)] == [words]
 
