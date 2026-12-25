@@ -61,9 +61,11 @@ class LanceDBVectorIndex:
         def _ensure() -> Table:
             if self.table_name in _existing_tables():
                 table = self.db.open_table(self.table_name)
-                existing = table.schema.field("vector").type.list_size
-                if existing != dim:
-                    raise ValueError(f"table {self.table_name!r} holds {existing}-d vectors, embedder makes {dim}-d")
+                stored = table.schema.field("vector").type
+                if not isinstance(stored, pa.FixedSizeListType):
+                    raise ValueError(f"table {self.table_name!r} does not hold fixed-size vectors")
+                if stored.list_size != dim:
+                    raise ValueError(f"table {self.table_name!r} holds {stored.list_size}-d vectors, embedder makes {dim}-d")
                 return table
             columns: dict[str, pa.DataType] = {
                 "chunk_id": pa.int64(),

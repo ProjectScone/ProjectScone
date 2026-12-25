@@ -8,6 +8,7 @@ both). Install with ``pip install 'scone-memory[langchain]'``.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional, Sequence
 from pydantic import Field
 
@@ -31,15 +32,19 @@ PLAIN = {"human": HumanMessage, "ai": AIMessage, "system": SystemMessage}
 #: write user and assistant.
 READ = {**PLAIN, "user": HumanMessage, "assistant": AIMessage, "developer": SystemMessage}
 
+_AUTOMATIC_ID = re.compile(r"lc_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
 
 def message_turn(message: BaseMessage) -> Turn:
     """A human/ai/system message that is nothing but its text is stored as
     that text; anything else (tool calls, ids, extra kwargs, structured or
     blank content) is stored verbatim. "Nothing but its text" is checked by
     rebuilding the message from the text and comparing, so no field is
-    forgotten."""
+    forgotten. An id LangChain made up for a message that was given none
+    says nothing and is not kept."""
     if message.type in PLAIN and isinstance(message.content, str) and message.content.strip():
-        if message_to_dict(PLAIN[message.type](content=message.content)) == message_to_dict(message):
+        automatic = message.id if message.id is not None and _AUTOMATIC_ID.fullmatch(message.id) else None
+        if message_to_dict(PLAIN[message.type](content=message.content, id=automatic)) == message_to_dict(message):
             return Turn(message.type, message.content)
     return Turn(message.type, None, message_to_dict(message))
 
@@ -50,11 +55,11 @@ def turn_message(turn: Turn) -> BaseMessage:
     adapter wrote, carrying its JSON."""
     if turn.text is not None:
         known = READ.get(turn.role)
-        return known(content=turn.text) if known is not None else ChatMessage(content=turn.text, role=turn.role)
+        return known(content=turn.text, id=None) if known is not None else ChatMessage(content=turn.text, role=turn.role, id=None)
     if isinstance(turn.payload, dict) and set(turn.payload) == {"type", "data"}:
         [message] = messages_from_dict([turn.payload])
         return message
-    return ChatMessage(content=turn.content, role=turn.role)
+    return ChatMessage(content=turn.content, role=turn.role, id=None)
 
 
 def facts_document(result: RecallResult) -> Optional[Document]:

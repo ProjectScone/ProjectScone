@@ -350,6 +350,8 @@ def test_native_tokenizer_fixed_padding_counterexample_is_rejected(model_dir: Pa
     # Real tokenizer only, without model loading/inference or network access.
     pytest.importorskip("tokenizers")
     from tokenizers import Tokenizer as NativeTokenizer
+    if not hasattr(NativeTokenizer, "enable_truncation"):
+        pytest.skip("fastembed needs tokenizers below 1.0")
     native = NativeTokenizer.from_str(json.dumps({"version":"1.0","truncation":None,"padding":None,
         "added_tokens":[],"normalizer":None,"pre_tokenizer":{"type":"Whitespace"},"post_processor":None,
         "decoder":None,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"q":1,"d":2},"unk_token":"[UNK]"}}))
