@@ -164,6 +164,23 @@ def test_langchain_history_round_trips_every_message_in_order():
 
 
 @langchain
+def test_an_id_langchain_made_up_does_not_turn_a_message_into_json():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from scone_memory.integrations.langchain import message_turn, turn_message
+
+    automatic = "lc_2f1c0a52-7a55-4f0e-9d0f-6f3f0f6f1a10"
+    turn = message_turn(HumanMessage(content="ok", id=automatic))
+    assert (turn.text, turn.payload) == ("ok", None)
+    assert turn_message(turn).id is None
+    for given in ("m-1", "lc_mine", f"lc_run-{automatic[3:]}", f"{automatic}-0"):
+        kept = message_turn(AIMessage(content="ok", id=given))
+        assert kept.text is None and turn_message(kept).id == given
+    named = message_turn(HumanMessage(content="ok", id=automatic, name="mark"))
+    assert named.text is None and turn_message(named).name == "mark"
+
+
+@langchain
 async def test_langchain_history_async_variants():
     from langchain_core.messages import HumanMessage
 
