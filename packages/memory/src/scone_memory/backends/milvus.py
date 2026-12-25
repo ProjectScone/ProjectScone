@@ -21,6 +21,7 @@ from typing import Mapping, Optional, Sequence
 
 from ..core.ports import VectorPoint
 from ..core.timeutil import epoch_seconds
+from .threads import write_in_thread
 from .validation import validate_vector
 
 
@@ -71,7 +72,7 @@ class MilvusVectorIndex:
             index.add_index("embedding", index_type="AUTOINDEX", metric_type="COSINE")
             self.client.create_collection(self.collection, schema=schema, index_params=index)
 
-        await asyncio.to_thread(_ensure)
+        await write_in_thread(_ensure)
         self.dim = dim
 
     async def upsert(self, points: Sequence[VectorPoint]) -> None:
@@ -87,7 +88,7 @@ class MilvusVectorIndex:
             }
             for p in points
         ]
-        await asyncio.to_thread(self.client.upsert, self.collection, rows)
+        await write_in_thread(self.client.upsert, self.collection, rows)
 
     async def search(
         self,
@@ -121,14 +122,14 @@ class MilvusVectorIndex:
     async def delete(self, chunk_ids: Sequence[int]) -> None:
         if not chunk_ids:
             return
-        await asyncio.to_thread(self.client.delete, self.collection, ids=[int(c) for c in chunk_ids])
+        await write_in_thread(self.client.delete, self.collection, ids=[int(c) for c in chunk_ids])
 
     async def drop(self) -> None:
         def _drop():
             if self.client.has_collection(self.collection):
                 self.client.drop_collection(self.collection)
 
-        await asyncio.to_thread(_drop)
+        await write_in_thread(_drop)
 
     async def close(self) -> None:
         await asyncio.to_thread(self.client.close)

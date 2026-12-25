@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence
 from ..core.ports import VectorPoint
 from ..core.timeutil import epoch_seconds
 from .location import local_identity
+from .threads import write_in_thread
 from .validation import validate_vector
 
 if TYPE_CHECKING:
@@ -80,7 +81,7 @@ class LanceDBVectorIndex:
             schema = pa.schema(columns)
             return self.db.create_table(self.table_name, schema=schema)
 
-        self.table = await asyncio.to_thread(_ensure)
+        self.table = await write_in_thread(_ensure)
         self.dim = dim
 
     def _ready_table(self) -> Table:
@@ -110,7 +111,7 @@ class LanceDBVectorIndex:
         def _upsert():
             self._ready_table().merge_insert("chunk_id").when_matched_update_all().when_not_matched_insert_all().execute(rows)
 
-        await asyncio.to_thread(_upsert)
+        await write_in_thread(_upsert)
 
     async def search(
         self,
@@ -159,10 +160,10 @@ class LanceDBVectorIndex:
         if not chunk_ids:
             return
         ids = ", ".join(str(int(c)) for c in chunk_ids)
-        await asyncio.to_thread(self._ready_table().delete, f"chunk_id IN ({ids})")
+        await write_in_thread(self._ready_table().delete, f"chunk_id IN ({ids})")
 
     async def drop(self) -> None:
-        await asyncio.to_thread(self.db.drop_table, self.table_name)
+        await write_in_thread(self.db.drop_table, self.table_name)
 
     async def close(self) -> None:
         return None
