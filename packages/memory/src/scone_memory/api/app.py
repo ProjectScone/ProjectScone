@@ -346,6 +346,7 @@ def create_app(
     document_video: DocumentVideo | None = None,
     vision_factory: Callable[[], VisionModel | None] | None = None,
     synthesis_factory: Callable[[], ChatModel | None] | None = None,
+    openai_chat_options: Mapping[str, object] | None = None,
     url_import: WebLimits | None = None,
     extensions: Sequence[HttpExtension] = (),
     authentication: Authentication | None = None,
@@ -361,7 +362,9 @@ def create_app(
     under; without one the tree is read only, and writing a note is refused
     however the key is permitted. ``synthesis_factory`` gives the model the
     synthesize route of ``/v1/answer`` writes with, or None; without one
-    that route is refused. The independently installed Webapp owns
+    that route is refused. ``openai_chat_options`` sets what
+    ``/v1/openai/chat/completions`` recalls and shows
+    (``api.openai_proxy``). The independently installed Webapp owns
     browser pages.
     """
     from ..filesystem import FilesystemPolicy
@@ -634,7 +637,7 @@ def create_app(
     mount_entity_routes(app, engine, space_for, actor_for, synthesis_factory=synthesis_factory)
     from .openai_proxy import mount_openai_proxy_routes
     mount_openai_proxy_routes(app, engine, space_for, synthesis_factory,
-                              assert_current_space=assert_current_space)
+                              assert_current_space=assert_current_space, options=openai_chat_options)
     from .filesystem_routes import mount_filesystem_routes
     mount_filesystem_routes(app, engine, space_for, tree_policy, Forbidden)
 

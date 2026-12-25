@@ -115,7 +115,8 @@
     SCONE_CONVERSATIONS_DIRECTIVES (0)   1 reads each of the person's turns for standing instructions and
                                    preferences ("always cite sources") and shows those that hold before
                                    every later turn in the space. A conversation with a recall scope does
-                                   neither. The five need the conversations journal; tool mode refuses
+                                   neither. The five need the conversations journal or, for the
+                                   OpenAI-compatible route, a chat model; tool mode refuses
                                    them, adaptive retrieval refuses the two that add turns, and voice
                                    does not take them
     SCONE_FOLLOWUP_QUERIES off | carry | rewrite   served text conversations also search a follow-up turn

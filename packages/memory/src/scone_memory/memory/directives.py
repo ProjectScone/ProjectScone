@@ -63,8 +63,10 @@ a change of mind about the first.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -82,7 +84,7 @@ if TYPE_CHECKING:
 
 __all__ = ["DIRECTIVE_PREFIX", "INSTRUCTS", "PREFERS", "Directive", "DirectiveBlock", "DirectiveOutcome",
            "StoredDirectives", "StoredTurns", "find_directives", "is_directive", "is_person_turn", "read_stored_turns",
-           "record_directives", "still_said", "standing_directives"]
+           "read_turn_directives", "record_directives", "still_said", "standing_directives"]
 
 DirectiveKind = Literal["instruction", "preference"]
 
@@ -321,6 +323,26 @@ async def record_directives(engine: "MemoryEngine", space: str, episode_id: int,
             outcome.added += 1
         outcome.clipped += directive.clipped
     return outcome
+
+
+async def read_turn_directives(engine: "MemoryEngine", space: str, episode_id: int, *, session_id: str,
+                               timeout_s: float) -> dict[str, object]:
+    """``record_directives`` for a turn being served, as the record its receipt carries. A
+    turn that cannot be read, or not in ``timeout_s``, still runs: the record says so,
+    without the error's text."""
+    try:
+        async with asyncio.timeout(timeout_s):
+            outcome = await record_directives(engine, space, episode_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        logging.getLogger(__name__).warning("directives.failed", extra={
+            "event": "directives.failed", "session_id": session_id, "episode_id": episode_id,
+            "exception_type": type(error).__name__})
+        return {"status": "timeout" if isinstance(error, TimeoutError) else "failed"}
+    return {"status": "read" if outcome.read else "not_read", "added": outcome.added,
+            "restated": outcome.restated, "cut": outcome.cut, "clipped": outcome.clipped,
+            "text_cut": outcome.text_cut}
 
 
 @dataclass(frozen=True)

@@ -119,12 +119,12 @@ async def test_the_block_is_bounded_and_says_what_it_left_out(engine):
 
 
 async def test_a_turn_whose_message_cannot_be_read_still_runs(engine, monkeypatch):
-    from scone_memory.realtime import text
+    from scone_memory.memory import directives
 
     async def broken(*args, **kwargs):
         raise RuntimeError("private detail")
 
-    monkeypatch.setattr(text, "record_directives", broken)
+    monkeypatch.setattr(directives, "record_directives", broken)
     model = ScriptedModel("Noted.")
     conversation = TextConversation(engine, "alpha", "broken", lambda: model, standing_directives=True)
     result = await conversation.reply("From now on, answer in French.")
@@ -134,12 +134,12 @@ async def test_a_turn_whose_message_cannot_be_read_still_runs(engine, monkeypatc
 
 
 async def test_a_slow_reading_times_out_and_the_turn_runs(engine, monkeypatch):
-    from scone_memory.realtime import text
+    from scone_memory.memory import directives
 
     async def slow(*args, **kwargs):
         await asyncio.sleep(5)
 
-    monkeypatch.setattr(text, "record_directives", slow)
+    monkeypatch.setattr(directives, "record_directives", slow)
     model = ScriptedModel("Noted.")
     conversation = TextConversation(engine, "alpha", "slow", lambda: model, standing_directives=True,
                                     recall_timeout=0.05)

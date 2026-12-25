@@ -14,6 +14,10 @@ request names no endpoint and no credential, and its ``model`` is echoed in
 the record, never obeyed. The configured model takes one system prompt and
 one user prompt, so earlier turns reach it flattened into the user prompt,
 and sampling fields are accepted for the shape only.
+
+``openai_chat_options`` gives the route what a served text conversation takes:
+``recall_limit``, ``max_context_bytes``, ``session_turns``, ``person_turns``,
+``standing_directives``, ``date_notes`` and ``recall_timeout``.
 """
 
 from __future__ import annotations
@@ -23,8 +27,8 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
-from typing import Optional, cast
+from collections.abc import Callable, Mapping
+from typing import NamedTuple, Optional, cast
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request
@@ -32,6 +36,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..core.errors import InvalidInput
+from ..core.timeutil import ZONE_SHAPE, named_zone
+from ..memory.directives import read_turn_directives
 from ..memory.engine import MemoryEngine, Record
 from ..providers.llm import ChatError, ChatModel
 from ..realtime.context import MemoryContext
@@ -60,6 +66,12 @@ SESSION_PREFIX = "openai:"
 MAX_SESSION_CHARS = 128 - len(SESSION_PREFIX)
 _SESSION = re.compile(rf"[A-Za-z0-9._:-]{{1,{MAX_SESSION_CHARS}}}")
 _ROLES = ("system", "developer", "user", "assistant")
+MAX_ZONE_CHARS = 64
+RECALL_TIMEOUT = 2.0
+OPTIONS = frozenset({"recall_limit", "max_context_bytes", "session_turns", "person_turns", "standing_directives",
+                     "date_notes", "recall_timeout"})
+_RECEIPT_NAMES = {"past_search": "past_search", "person_turns": "person_turns", "turns_beside": "session_turns",
+                  "date_notes": "date_notes"}
 
 
 class _Message(BaseModel):
@@ -129,9 +141,40 @@ def _session_of(request: Request) -> str | None:
     return named
 
 
-def _user_prompt(turns: list[dict[str, object]]) -> str:
+def _zone_of(request: Request, default: object) -> object:
+    """The time zone the request was sent from: the one it names, or the
+    server's when it names none or one this host does not know."""
+    named = request.headers.get("x-scone-time-zone")
+    if named is None:
+        return default
+    if len(named) > MAX_ZONE_CHARS or not re.fullmatch(ZONE_SHAPE, named):
+        raise InvalidInput("x-scone-time-zone is an IANA name such as Europe/Berlin or an offset such as +02:00")
+    try:
+        named_zone(named)
+    except InvalidInput:
+        return default
+    return named
+
+
+def _context(engine: MemoryEngine, space: str, session_id: str, options: Mapping[str, object]) -> MemoryContext:
+    chosen = {"max_context_bytes": MAX_CONTEXT_BYTES, "recall_timeout": RECALL_TIMEOUT, **options}
+    limit = chosen.pop("recall_limit", RECALL_LIMIT)
+    return MemoryContext(engine, space, session_id, limit=limit, **chosen)  # type: ignore[arg-type]
+
+
+def _bounded(tag: str, block: str) -> tuple[str, str]:
+    """``block`` between marks drawn fresh for one request, so no stored text can close it, and the mark."""
+    boundary = uuid4().hex[:16]
+    return f'<{tag} boundary="{boundary}">\n{block}\n</{tag} boundary="{boundary}">', boundary
+
+
+def _user_prompt(turns: list[dict[str, object]], directives: str | None = None) -> str:
     """The latest user message alone, or after the earlier turns as one
-    JSON value, so a turn's text can never pass itself off as another role."""
+    JSON value, so a turn's text can never pass itself off as another role.
+    The person's standing directives come first and here, not in the system
+    prompt: they are the person's words and carry no more than their standing."""
+    if directives is not None:
+        return _bounded("scone-directives", directives)[0] + "\n\n" + _user_prompt(turns)
     *earlier, latest = turns
     if not earlier:
         return str(latest["content"])
@@ -171,10 +214,20 @@ async def _unsent_turns(engine: MemoryEngine, space: str, session_id: str,
             "admitted_turn_ids": [turn_id for turn_id in seen if turn_id not in held]}
 
 
+class _Prepared(NamedTuple):
+    """What recall found, the block of it for the system prompt with its record, and the
+    person's directives with theirs. ``shown`` is None when the route shows no directives."""
+
+    recall: dict[str, object]
+    wrapped: str | None
+    injected: dict[str, object] | None
+    directives: str | None
+    shown: dict[str, object] | None
+
+
 async def _recalled(engine: MemoryEngine, space: str, session_id: str, named: bool,
-                    turns: list[dict[str, object]]) -> tuple[dict[str, object], str | None, dict[str, object] | None]:
-    """What recall found for the latest turn, the block to inject (or None)
-    and the record of what was injected. Preparation is the native text
+                    turns: list[dict[str, object]], options: Mapping[str, object]) -> _Prepared:
+    """What one request puts in front of the conversation. Preparation is the native text
     conversation's, so bounds, exclusions and the packet format are its own;
     the session's stored turns the request did not resend are admitted, as
     a native conversation admits turns that have left its window."""
@@ -182,36 +235,50 @@ async def _recalled(engine: MemoryEngine, space: str, session_id: str, named: bo
                                  "limit_reached": False, "admitted_turn_ids": [], "error_type": None}
     if named:
         unsent = await _unsent_turns(engine, space, session_id, turns)
-    context = MemoryContext(engine, space, session_id, limit=RECALL_LIMIT, max_context_bytes=MAX_CONTEXT_BYTES)
+    context = _context(engine, space, session_id, options)
     admitted = frozenset(cast(list[str], unsent["admitted_turn_ids"]))
     prepared, receipt = await context.prepare(turns, admit_turn_ids=admitted)
     recall: dict[str, object] = {
         "status": receipt["status"], "items": [], "claim_ids": [], "omitted_count": receipt["omitted_count"],
-        "limit": RECALL_LIMIT, "max_context_bytes": MAX_CONTEXT_BYTES,
+        "limit": options.get("recall_limit", RECALL_LIMIT),
+        "max_context_bytes": options.get("max_context_bytes", MAX_CONTEXT_BYTES),
         "low_confidence": receipt["low_confidence"], "degraded": receipt["degraded"],
         "error_type": receipt["error_type"], "session_turns": unsent}
     if "query_formulation" in receipt:
         recall["query_formulation"] = receipt["query_formulation"]
+    reported = cast(Mapping[str, object], receipt)
+    recall.update({name: reported[key] for name, key in _RECEIPT_NAMES.items() if key in reported})
+    # The context puts its blocks in front of the turns it was given: the
+    # directives when it has any, then what it recalled, next to the turns.
+    blocks = [str(message["content"]) for message in prepared[:len(prepared) - len(turns)]]
+    shown = directives = None
+    if "directive_status" in receipt:
+        shown = {"status": receipt["directive_status"], "fact_ids": receipt["directive_fact_ids"],
+                 "bytes": receipt["directive_bytes"], "omitted_count": receipt["directive_omitted_count"]}
+        directives = blocks[0] if receipt["directive_status"] == "prepared" else None
     if receipt["status"] != "prepared":
-        return recall, None, None
-    # The context puts its one block in front of the turns it was given;
-    # it reaches the model as a system block between boundaries instead.
-    block = str(prepared[0]["content"])
+        return _Prepared(recall, None, None, directives, shown)
+    block = blocks[-1]
     payload = json.loads(block[block.index("{"):])
     recall["items"] = [{"episode_id": source["episode_id"], "chunk_id": source["chunk_id"],
                         "source": source["source"], "created_at": source["created_at"]}
                        for source in payload["sources"]]
     recall["claim_ids"] = [claim["fact_id"] for claim in payload.get("claims", [])]
-    boundary = uuid4().hex[:16]
-    wrapped = f'<scone-memory boundary="{boundary}">\n{block}\n</scone-memory boundary="{boundary}">'
+    wrapped, boundary = _bounded("scone-memory", block)
     injected: dict[str, object] = {"role": "system", "boundary": boundary, "bytes": len(wrapped.encode("utf-8")),
                                    "sha256": hashlib.sha256(wrapped.encode("utf-8")).hexdigest()}
-    return recall, wrapped, injected
+    return _Prepared(recall, wrapped, injected, directives, shown)
 
 
 def mount_openai_proxy_routes(app: FastAPI, engine: MemoryEngine, space_for: Callable[..., object],
                               synthesis_factory: Callable[[], ChatModel | None] | None, *,
-                              assert_current_space: Callable[[Request, str], None]) -> None:
+                              assert_current_space: Callable[[Request, str], None],
+                              options: Mapping[str, object] | None = None) -> None:
+    chosen = dict(options or {})
+    if unknown := chosen.keys() - OPTIONS:
+        raise ValueError(f"openai_chat_options takes {', '.join(sorted(OPTIONS))}; got {', '.join(sorted(unknown))}")
+    _context(engine, "default", SESSION_PREFIX, chosen)
+
     @app.post("/v1/openai/chat/completions")
     async def chat_completions(request: Request, space: str = Depends(space_for)) -> JSONResponse:
         """Recall, inject, forward to the configured model, keep the turn.
@@ -228,6 +295,7 @@ def mount_openai_proxy_routes(app: FastAPI, engine: MemoryEngine, space_for: Cal
         named = _session_of(request)
         session = named if named is not None else uuid4().hex
         session_id = SESSION_PREFIX + session
+        settings = {**chosen, "date_notes": _zone_of(request, chosen.get("date_notes"))}
         model = synthesis_factory() if synthesis_factory is not None else None
         if model is None:
             raise InvalidInput("the OpenAI-compatible route needs a model; none is configured "
@@ -235,12 +303,13 @@ def mount_openai_proxy_routes(app: FastAPI, engine: MemoryEngine, space_for: Cal
 
         turns: list[dict[str, object]] = [{"role": role, "content": text} for role, text in texts
                                           if role in ("user", "assistant")]
-        recall, wrapped, injected = await _recalled(engine, space, session_id, named is not None, turns)
+        recall, wrapped, injected, directives, shown = await _recalled(
+            engine, space, session_id, named is not None, turns, settings)
         system_parts = [text for role, text in texts if role in ("system", "developer")]
         if wrapped is not None:
             system_parts.append(wrapped)
         try:
-            reply = await model.complete("\n\n".join(system_parts), _user_prompt(turns))
+            reply = await model.complete("\n\n".join(system_parts), _user_prompt(turns, directives))
         except ChatError as error:
             # The provider's words stay in the server: they can carry its
             # account, key fragments or internal hosts.
@@ -251,6 +320,11 @@ def mount_openai_proxy_routes(app: FastAPI, engine: MemoryEngine, space_for: Cal
         assert_current_space(request, space)
         turn_id = uuid4().hex
         capture = await _capture(engine, space, session_id, turn_id, texts[-1][1], reply)
+        read: dict[str, object] = {"status": "not_kept"}
+        user_turn = cast(dict[str, object], capture["user"])["episode_id"]
+        if shown is not None and isinstance(user_turn, int):
+            read = await read_turn_directives(engine, space, user_turn, session_id=session_id,
+                                              timeout_s=cast(float, chosen.get("recall_timeout", RECALL_TIMEOUT)))
         name = getattr(model, "model", None)
         record = {
             "id": f"chatcmpl-{turn_id}", "object": "chat.completion", "created": int(time.time()),
@@ -259,7 +333,8 @@ def mount_openai_proxy_routes(app: FastAPI, engine: MemoryEngine, space_for: Cal
             "scone": {"session": session, "session_id": session_id, "turn_id": turn_id, "requested_model": body.model,
                       "not_forwarded": sorted(body.model_fields_set - {"messages", "stream"}),
                       "provider_completion": "unverified", "recall": recall, "injected": injected,
-                      "capture": capture},
+                      "capture": capture,
+                      **({"directives": {"shown": shown, "read": read}} if shown is not None else {})},
         }
         items = cast(list[dict[str, object]], recall["items"])
         headers = {"x-scone-session": session, "x-scone-recall-status": str(recall["status"]),

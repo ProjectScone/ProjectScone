@@ -32,7 +32,7 @@ from ..providers.llm import ChatModel
 from .answer_requirements import AnswerRequirements, validated_requirements
 from .answer_review import AnswerReviewer, AnswerReviewLimits, ReviewedAnswer, review_answer, require_contextual_reviewer
 from .context import DEFAULT_CONTEXT_BYTES, DEFAULT_PASSAGES, ContextReceipt, MemoryContext
-from ..memory.directives import DEFAULT_BLOCK_BYTES, MAX_BLOCK_LIMIT, record_directives
+from ..memory.directives import DEFAULT_BLOCK_BYTES, MAX_BLOCK_LIMIT, read_turn_directives
 from .evidence_answer import EvidenceAnswerError, EvidenceSelector, construct_evidence_answer, _ABSTENTION
 from .events import TextDelta, ReplyCompleted, TextModel
 from .lifecycle import cancel_once, settle
@@ -581,7 +581,9 @@ class TextConversation:
                                    self._summary.bytes)
                 messages = await self._fold(messages, list(gone), list(evicted), pending)
                 user_id = await self._record(turn_id, "user", messages[-1]["content"])
-                directives = await self._read_directives(user_id) if self._standing_directives else None
+                directives = (await read_turn_directives(self._memory, self._space, user_id, session_id=self._session_id,
+                                                         timeout_s=self._directive_timeout)
+                              if self._standing_directives else None)
                 text, receipt, answer_review, evidence_answer = await self._execute(
                     messages, seen if on_text is not None else None, budget.when(), timing=timing,
                     admitted=frozenset(self._evicted_turns | set(evicted)))
@@ -631,25 +633,6 @@ class TextConversation:
             return result
         finally:
             _OWNER.reset(token)
-
-    async def _read_directives(self, episode_id: int) -> dict[str, object]:
-        """Record the directives in the person's turn just stored, before the
-        turn's context is prepared, so the block shows them from this turn on.
-        A turn whose message cannot be read still runs; the receipt says so,
-        without the error's text."""
-        try:
-            async with asyncio.timeout(self._directive_timeout):
-                outcome = await record_directives(self._memory, self._space, episode_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            logging.getLogger(__name__).warning("directives.failed", extra={
-                "event": "directives.failed", "session_id": self._session_id, "episode_id": episode_id,
-                "exception_type": type(error).__name__})
-            return {"status": "timeout" if isinstance(error, TimeoutError) else "failed"}
-        return {"status": "read" if outcome.read else "not_read", "added": outcome.added,
-                "restated": outcome.restated, "cut": outcome.cut, "clipped": outcome.clipped,
-                "text_cut": outcome.text_cut}
 
     async def _note_turn(self, turn_id, timing):
         # The turn is done; its timing is evidence about it, and a log that

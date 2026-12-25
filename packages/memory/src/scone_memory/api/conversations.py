@@ -111,7 +111,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
                             vision_available=None, vision_factory=None, answer_review=None, adaptive_retriever=None, tool_retrieval=None,
                             answer_grounder=None, deferred_capture=None,
                             agent_catalog=None, agent_plan_store=None, agent_run_service=None, document_ocr=None, document_import_service=None, document_media=None, document_video=None,
-                            directory_sync_service=None, synthesis_factory=None, url_import=None, followup=None, context_options=None, extensions=(), authentication=None, dictation=None,
+                            directory_sync_service=None, synthesis_factory=None, url_import=None, followup=None, context_options=None, openai_chat_options=None, extensions=(), authentication=None, dictation=None,
                             semantic_turn=False, voice_keypad="off", voice_idle=None, voice_turn_strategy=None, client_time_zones=False):
     """The caller owns engine lifecycle; service owns journal and runtime tasks.
 
@@ -145,6 +145,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
     context_options (recall_limit, max_context_bytes, session_turns, person_turns,
     standing_directives) sets what each text turn shows its model; text runtime factories
     receive the keywords it holds, without standing_directives where a recall scope is set.
+    openai_chat_options is create_app's, for /v1/openai/chat/completions.
     semantic_turn=True gives each voice session the lexical end-of-turn detector:
     a final transcript that stops mid-clause is held for the rest of the turn.
     voice_keypad (off, append or collect) lets the audio socket take the
@@ -1327,7 +1328,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
                             directory_sync_service=directory_sync_service,
                             ingest_concurrency=ingest_concurrency, roles=roles,
                             model_connections_available=model_connections_available, vision_available=vision_available,
-                            vision_factory=vision_factory, synthesis_factory=synthesis_factory, url_import=url_import, extensions=extensions, authentication=authentication, dictation=dictation)
+                            vision_factory=vision_factory, synthesis_factory=synthesis_factory, openai_chat_options=openai_chat_options, url_import=url_import, extensions=extensions, authentication=authentication, dictation=dictation)
     app.state.memory_app = memory_app
     app.state.ingest_lane_width = memory_app.state.ingest_lane_width
     app.mount("/", memory_app)
