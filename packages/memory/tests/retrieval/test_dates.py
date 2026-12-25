@@ -226,7 +226,7 @@ def test_words_that_are_part_of_a_longer_time_are_not_dated(message):
     ("It took a day and yesterday it was done.", "yesterday"),
     ("I went to work this month 3 days ago.", "3 days ago"), ("This week, two days ago, I fell.", "two days ago"),
     ("He is 30 and two days ago he left.", "two days ago"), ("The trip - two years ago - was great.", "two years ago"),
-    ("I worked there for a year. Two months ago I left.", "Two months ago"), ("I loved the past two weeks of rain.", "the past two weeks"),
+    ("I worked there for a year. Two months ago I left.", "Two months ago"), ("I met Amos two days ago.", "two days ago"), ("I loved the past two weeks of rain.", "the past two weeks"),
     ("I saw him last Friday of course.", "last Friday")])
 def test_words_beside_a_time_leave_it_dated(message, words):
     assert [found.words for found in relative_dates(message, said=SAID)] == [words]

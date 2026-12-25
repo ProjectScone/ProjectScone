@@ -55,7 +55,7 @@ _COUNT_BEFORE = re.compile(
     + r"|\b" + _ANY_COUNT + r"\s*(?:" + _DASH + r"|,)\s*"
     + r"|\b" + _ANY_COUNT + r"\s+(?:or|to)\s+"
     + r"|\b(?:" + _LARGER + r")\s+(?:(?:and|plus|&)\s+)?"
-    + r"|\b" + _ANY_COUNT + r"\s*(?:(?:day|week|month|year|decade)s?|(?:wk|mo|mth|yr)s?\.?),?\s+(?:(?:and|plus|&)\s+)?"
+    + r"|(?:\d|\b" + _ANY_COUNT + r"\s)\s*(?:(?:day|week|month|year|decade)s?|(?:wk|mo|mth|yr)s?\.?),?\s+(?:(?:and|plus|&)\s+)?"
     + r"|\b(?:point|half|quarters?(?:\s+of)?|over|under|than|almost|nearly)\s+)$")
 _WHOSE = re.compile(r"\b(?:my|our|your|his|its|their)\s+$")
 _THE = re.compile(r"\bthe\s+$")
