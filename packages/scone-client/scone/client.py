@@ -247,7 +247,7 @@ class Scone:
             response = self.session.request('GET', self.base_url + path,
                 headers={'Accept': 'image/png', 'Accept-Encoding': 'gzip, deflate', 'Cache-Control': 'no-store'},
                 timeout=self.timeout, allow_redirects=False, stream=True)
-        except requests.RequestException as exc:
+        except (requests.RequestException, ValueError) as exc:
             raise SconeError('video frame request failed') from exc
         try:
             if response.status_code != 200:
@@ -273,7 +273,7 @@ class Scone:
             response = self.session.request("GET", f"{self.base_url}{path}", params=params,
                                             headers=request_headers, timeout=self.timeout,
                                             allow_redirects=False, stream=True)
-        except requests.RequestException as exc:
+        except (requests.RequestException, ValueError) as exc:
             raise SconeError(f"GET {path} failed: {exc}") from exc
         if response.status_code != 200:
             try:
@@ -317,7 +317,7 @@ class Scone:
                 headers=request_headers or None,
                 timeout=self.timeout, allow_redirects=False, stream=True
             )
-        except requests.RequestException as exc:
+        except (requests.RequestException, ValueError) as exc:
             raise SconeError(f"{method} {url} failed: {exc}") from exc
 
         try:
