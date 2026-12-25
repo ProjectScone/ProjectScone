@@ -42,6 +42,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from ..core.ports import VectorPoint
 from ..core.timeutil import epoch_seconds
+from .threads import write_in_thread
 from .validation import validate_vector
 
 SCORES = ("cosine_similarity", "cosine_distance", "unit_l2_squared", "unknown")
@@ -143,7 +144,7 @@ class LangChainVectorIndex:
         try:
             if hasattr(self.store, "add_embeddings"):
                 pairs = [(f"chunk:{p.chunk_id}", list(map(float, p.vector))) for p in points]
-                await asyncio.to_thread(self.store.add_embeddings, text_embeddings=pairs, metadatas=metadatas, ids=ids)
+                await write_in_thread(self.store.add_embeddings, text_embeddings=pairs, metadatas=metadatas, ids=ids)
                 return
             placeholders = [f"chunk:{p.chunk_id}" for p in points]
             for placeholder, p in zip(placeholders, points):

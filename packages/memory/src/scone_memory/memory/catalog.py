@@ -17,6 +17,7 @@ from ..core.errors import InvalidInput
 from ..core.models import Episode, Fact, Status
 from ..core.ports import DocumentStore, SourcePage
 from ..entities.mentions import is_mention
+from .directives import is_directive, still_said
 from ..core.validation import (KINDS, STATUSES, check_space, normalise_metadata, normalise_term, normalise_time)
 from .profile_buckets import BucketBounds as BucketBounds, BucketRules as BucketRules, ProfileBuckets, bucketed
 
@@ -186,22 +187,28 @@ async def _one_revision(engine: "MemoryEngine", space: str, limit: int, kept: Pr
     # Newest first, and only as many as restatements will be counted for:
     # each count is a read of its own.
     active.sort(key=lambda fact: (fact.valid_from, fact.fact_id), reverse=True)
+    candidates: list[Fact] = []
+    truncated = False
+    async for fact in still_said(engine, space, active):
+        if truncated := len(candidates) == MAX_PROFILE_CANDIDATES:
+            break
+        candidates.append(fact)
     said: dict[int, int] = {}
     restated: dict[int, list[str]] = {}
     affirmations = affirmation_store(documents)
-    for fact in active[:MAX_PROFILE_CANDIDATES]:
+    for fact in candidates:
         found = await affirmations.affirmations(space, fact.fact_id) if affirmations else []
         said[fact.fact_id] = len(found)
         restated[fact.fact_id] = [affirmation.valid_from for affirmation in found]
     # Newest first, then stably by how often each was stated again, so the
     # newer of two claims said as often still leads.
-    ranked = sorted(active[:MAX_PROFILE_CANDIDATES],
+    ranked = sorted(candidates,
                     key=lambda fact: (fact.valid_from, fact.fact_id), reverse=True)
     ranked.sort(key=lambda fact: -said[fact.fact_id])
     shown = ranked[:limit]
     placed = None if buckets is None else bucketed(
         ranked, read.facts, restated=restated, rules=rules, bounds=buckets, now=now,
-        many_valued=engine.many_valued, candidates_truncated=len(active) > MAX_PROFILE_CANDIDATES)
+        many_valued=engine.many_valued, candidates_truncated=truncated)
     recent = [RecentActivity(e.episode_id, e.content[:200], e.created_at)
               for e in await documents.recent_episodes(space, limit)]
     ended = await documents.revision(space)
@@ -212,7 +219,7 @@ async def _one_revision(engine: "MemoryEngine", space: str, limit: int, kept: Pr
             recent=recent,
             coverage={"facts_read": len(read.facts), "reasons": list(read.reasons), "policy": kept.record(),
                       "restatements": {str(fact.fact_id): said[fact.fact_id] for fact in shown},
-                      "candidates": min(len(active), MAX_PROFILE_CANDIDATES), "revision": began},
+                      "candidates": len(candidates), "revision": began},
             buckets=placed,
         ),
         began == ended,
@@ -232,7 +239,7 @@ async def pending_distillation(documents: DocumentStore, space: str) -> int:
     if counts.episodes == 0:
         return 0
     referenced = {f.source_episode_id for f in await documents.list_facts(space, include_closed=True)
-                  if not is_mention(f)}
+                  if not is_mention(f) and not is_directive(f)}
     return sum(1 for e in await documents.recent_episodes(space, counts.episodes) if e.episode_id not in referenced)
 
 

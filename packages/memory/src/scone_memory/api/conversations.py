@@ -37,6 +37,7 @@ from ..memory.engine import check_space, normalise_time
 from ..core.errors import Conflict, InvalidInput, NotFound
 from ..core.models import RecallItem, RecallResult
 from ..core.ports import TextFilter
+from ..core.timeutil import ZONE_SHAPE, named_zone
 from ..realtime.session_journal import SessionJournal
 from ..retrieval.recall_scope import RecallScope
 from ..retrieval.evidence_graph import MAX_CHUNKS, MAX_FACTS, build_query_evidence_graph
@@ -67,6 +68,7 @@ class Create(Command):
     persona: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     # The configuration the client displayed; a mismatch refuses the session.
     persona_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
+    time_zone: str | None = Field(default=None, min_length=1, max_length=64, pattern=f"^(?:{ZONE_SHAPE})$")
 
 
 class Stop(Command):
@@ -109,8 +111,8 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
                             vision_available=None, vision_factory=None, answer_review=None, adaptive_retriever=None, tool_retrieval=None,
                             answer_grounder=None, deferred_capture=None,
                             agent_catalog=None, agent_plan_store=None, agent_run_service=None, document_ocr=None, document_import_service=None, document_media=None, document_video=None,
-                            directory_sync_service=None, synthesis_factory=None, url_import=None, followup=None, extensions=(), authentication=None, dictation=None,
-                            semantic_turn=False, voice_keypad="off", voice_idle=None, voice_turn_strategy=None):
+                            directory_sync_service=None, synthesis_factory=None, url_import=None, followup=None, context_options=None, extensions=(), authentication=None, dictation=None,
+                            semantic_turn=False, voice_keypad="off", voice_idle=None, voice_turn_strategy=None, client_time_zones=False):
     """The caller owns engine lifecycle; service owns journal and runtime tasks.
 
     runtime_factory(space, sid) supplies async reply(text) and close(). None
@@ -128,6 +130,8 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
     creation and then run that persona's native text runtime. A host with a
     catalog and no bare runtime requires the choice; nothing is chosen for it.
     A voice session names a persona and is spoken to over its audio socket.
+    client_time_zones=True says every text runtime accepts a date_notes keyword:
+    a session opened with a time zone is then given it, over context_options.
     answer_review configures native text sessions only. When supplied, custom
     runtime factories must accept answer_reviewer, review_policy and review_limits
     keywords and honor the native TextConversation review contract.
@@ -138,6 +142,9 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
     deferred_capture owns background indexing for native text capture. Factories
     receive its deferred_capture keyword and must honor that contract. The
     capture_mode capability describes text; voice capture remains inline.
+    context_options (recall_limit, max_context_bytes, session_turns, person_turns,
+    standing_directives) sets what each text turn shows its model; text runtime factories
+    receive the keywords it holds, without standing_directives where a recall scope is set.
     semantic_turn=True gives each voice session the lexical end-of-turn detector:
     a final transcript that stops mid-clause is held for the rest of the turn.
     voice_keypad (off, append or collect) lets the audio socket take the
@@ -432,6 +439,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
         session["persona"] = ({"id": chosen, "name": catalog.name(chosen) if catalog is not None else None,
                                "fingerprint": recorded, "current": recorded is not None and recorded == now}
                               if chosen else None)
+        session["time_zone"] = usable_zone(session["time_zone"]) if session["mode"] == "text" else None
         return session
 
     def inspect(space, sid):
@@ -479,6 +487,7 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
                                   "max_chunks": MAX_CHUNKS} if public_text_streaming else None),
                 "reply_transport": "poll", "reply_replay": "durable_receipts",
                 "session_deletion": True,
+                "time_zone": client_time_zones,
                 "text_resumption": text_resumption,
                 "turn_cancellation": True,
                 "transcript_pagination": True,
@@ -498,6 +507,19 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
             describe(item)
         return page
 
+    def usable_zone(name):
+        """The zone a client named, or None when no runtime here would use it
+        or this host does not know it: a chat opens either way. The journal
+        keeps the name as it was sent, so a retry finds its chat whatever
+        this process makes of the zone."""
+        if name is None or not client_time_zones:
+            return None
+        try:
+            named_zone(name)
+        except InvalidInput:
+            return None
+        return name
+
     def make_text_runtime(space, sid, current, chosen):
         fixed = RecallScope.from_mapping(current["recall_scope"])
         conversation_options: dict[str, object] = dict(answer_review.options()) if answer_review is not None else {}
@@ -509,6 +531,12 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
             conversation_options['answer_grounder'] = answer_grounder
         # Follow-up queries (SCONE_FOLLOWUP_QUERIES) reach every text runtime the same way.
         conversation_options.update(followup or {})
+        conversation_options.update(context_options or {})
+        zone = usable_zone(current["time_zone"])
+        if zone is not None:
+            conversation_options["date_notes"] = zone
+        if fixed.as_dict():
+            conversation_options.pop("standing_directives", None)
         if chosen is not None:
             runtime = chosen.text(engine, space, sid, **fixed.kwargs(), **conversation_options)
         else:
@@ -531,11 +559,13 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
             # Deleted sessions keep a process-local retry tombstone. Check it
             # before journal.create can insert a new row for the deleted key.
             current = inspect(space, creates[key])
-            journal.create(space, body.request_id, body.mode, recall_scope=scope.as_dict(), persona=body.persona)
+            journal.create(space, body.request_id, body.mode, recall_scope=scope.as_dict(), persona=body.persona,
+                           time_zone=body.time_zone)
             return current
         already = journal.created(space, body.request_id)
         if already is not None:
-            journal.create(space, body.request_id, body.mode, recall_scope=scope.as_dict(), persona=body.persona)
+            journal.create(space, body.request_id, body.mode, recall_scope=scope.as_dict(), persona=body.persona,
+                           time_zone=body.time_zone)
             return inspect(space, already)
         chosen = None
         if body.persona is not None:
@@ -560,7 +590,8 @@ def create_conversation_app(engine, keys, journal_path, runtime_factory, *, scop
         if len(creates) >= max_sessions:
             raise HTTPException(429, "conversation process capacity reached")
         receipt = journal.create(space, body.request_id, body.mode, recall_scope=scope.as_dict(), persona=body.persona,
-                                 persona_fingerprint=catalog.fingerprint(body.persona) if chosen is not None else None)
+                                 persona_fingerprint=catalog.fingerprint(body.persona) if chosen is not None else None,
+                                 time_zone=body.time_zone)
         sid = receipt["session_id"]
         creates[key] = sid
         current = journal.get(space, sid)

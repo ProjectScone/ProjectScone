@@ -466,6 +466,7 @@ class RecallItem(BaseModel):
     lanes: dict[str, int] = Field(default_factory=dict)
     created_at: str
     source: Optional[str] = None
+    kind: Optional[str] = Field(default=None, exclude=True)
     tags: tuple[str, ...] = ()
     metadata: dict[str, str] = Field(default_factory=dict)
     #: Whether the ledger has since retired the claim this passage was the

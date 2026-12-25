@@ -186,7 +186,7 @@ async def add_session_turns(result: RecallResult, documents: DocumentStore, spac
                     long_turns.add(neighbour.episode_id)
                 items.extend(
                     RecallItem(chunk_id=c.chunk_id, episode_id=neighbour.episode_id, text=c.text, score=0.0,
-                               created_at=c.created_at, source=neighbour.source, tags=neighbour.tags,
+                               created_at=c.created_at, source=neighbour.source, kind=neighbour.kind, tags=neighbour.tags,
                                metadata=dict(neighbour.metadata), start=c.start, end=c.end)
                     for c in chunks[:MAX_TURN_CHUNKS])
             brought[episode_id] = items

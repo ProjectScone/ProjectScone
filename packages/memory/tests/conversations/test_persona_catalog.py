@@ -90,13 +90,14 @@ def test_the_journal_records_a_session_persona_and_migrates_older_files(tmp_path
     db = sqlite3.connect(older)
     db.execute("ALTER TABLE sessions DROP COLUMN persona")
     db.execute("ALTER TABLE sessions DROP COLUMN persona_fingerprint")
+    db.execute("ALTER TABLE sessions DROP COLUMN time_zone")
     db.execute("PRAGMA user_version=3")
     db.commit()
     db.close()
     with SessionJournal(older) as journal:
         assert journal.get("alpha", sid)["persona"] is None, "rows from before the column read as unbound"
         assert journal.create("alpha", "two", persona="helper")["session_id"]
-    assert sqlite3.connect(older).execute("PRAGMA user_version").fetchone()[0] == 4
+    assert sqlite3.connect(older).execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 def test_fingerprints_follow_configuration_not_readiness_and_the_revision_follows_the_catalog():

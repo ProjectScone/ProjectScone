@@ -12,6 +12,7 @@ import pytest
 from scone_memory import HashEmbedder, InMemoryDocumentStore, InvalidInput, MemoryEngine
 from scone_memory.runtime.config import Settings, build_engine, build_vectors
 from scone_memory.core.ports import VectorPoint
+from tests.backends.test_threads import cancelled_then
 
 needs_chroma = pytest.mark.skipif(importlib.util.find_spec("chromadb") is None, reason="chromadb not installed")
 needs_lancedb = pytest.mark.skipif(importlib.util.find_spec("lancedb") is None, reason="lancedb not installed")
@@ -80,6 +81,42 @@ async def test_upsert_replaces_a_point_in_place(kind, tmp_path):
     assert await index.search("default", [0.0, 1.0], 5, tags=("old",)) == [], "the old tags went with the old point"
     await index.delete([1])
     assert await index.search("default", [0.0, 1.0], 5) == []
+
+
+async def test_a_cancelled_save_cannot_land_after_the_forget_that_follows_it(kind, tmp_path):
+    index = make(kind, tmp_path)
+    await index.ensure(2)
+    point = VectorPoint(1, "default", 1, "2025-01-01T00:00:00.000Z", [1.0, 0.0])
+    await cancelled_then(index.upsert([point]), lambda: index.delete([1]))
+    assert await index.search("default", [1.0, 0.0], 5) == []
+
+
+async def test_a_cancelled_forget_cannot_take_the_save_that_follows_it(kind, tmp_path):
+    index = make(kind, tmp_path)
+    await index.ensure(2)
+    point = VectorPoint(1, "default", 1, "2025-01-01T00:00:00.000Z", [1.0, 0.0])
+    await index.upsert([point])
+    await cancelled_then(index.delete([1]), lambda: index.upsert([point]))
+    assert [chunk_id for chunk_id, _ in await index.search("default", [1.0, 0.0], 5)] == [1]
+
+
+@pytest.mark.skipif(importlib.util.find_spec("langchain_core") is None, reason="langchain-core not installed")
+async def test_a_cancelled_save_through_the_langchain_bridge_cannot_land_after_the_forget_either():
+    from langchain_core.vectorstores import InMemoryVectorStore
+
+    from scone_memory.backends import LangChainVectorIndex
+
+    class Embedded(InMemoryVectorStore):
+        def add_embeddings(self, text_embeddings, metadatas, ids):
+            for (text, vector), metadata, key in zip(text_embeddings, metadatas, ids):
+                self.store[key] = {"id": key, "vector": vector, "text": text, "metadata": metadata}
+
+    index = LangChainVectorIndex(score="cosine_similarity")
+    index.bind(Embedded(embedding=index.embeddings))
+    await index.ensure(2)
+    point = VectorPoint(1, "default", 1, "2025-01-01T00:00:00.000Z", [1.0, 0.0])
+    await cancelled_then(index.upsert([point]), lambda: index.delete([1]), reads_first=1)
+    assert await index.search("default", [1.0, 0.0], 5) == []
 
 
 @needs_chroma

@@ -125,6 +125,7 @@ class ConversationCapabilities:
     personas: bool
     max_sessions: int
     max_turns: int
+    time_zone: bool = False
 
     @classmethod
     def from_json(cls, value: object) -> "ConversationCapabilities":
@@ -137,7 +138,8 @@ class ConversationCapabilities:
         return cls(boolean(row.get("text_configured")), stream is not None,
                    boolean(row.get("turn_cancellation")), boolean(row.get("session_deletion")),
                    boolean(row.get("transcript_pagination")), bool(row.get("personas")),
-                   integer(row.get("max_sessions"), 1), integer(row.get("max_turns"), 1))
+                   integer(row.get("max_sessions"), 1), integer(row.get("max_turns"), 1),
+                   boolean(row.get("time_zone", False)))
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,7 @@ class Session:
     persona: Optional[PersonaRef]
     active_request_id: Optional[str] = None
     latest_request_id: Optional[str] = None
+    time_zone: Optional[str] = None
 
     @property
     def closed(self) -> bool:
@@ -169,7 +172,8 @@ class Session:
                    _choice(row.get("state"), SESSION_STATES, "session state"), integer(row.get("revision"), 0),
                    timestamp(row.get("created_at")), timestamp(row.get("updated_at")),
                    dict(record(row.get("recall_scope", {}))), None if persona is None else PersonaRef.from_json(persona),
-                   None if active is None else identifier(active), None if latest is None else identifier(latest))
+                   None if active is None else identifier(active), None if latest is None else identifier(latest),
+                   _optional_text(row.get("time_zone"), 64, "time zone"))
 
 
 @dataclass(frozen=True)
@@ -434,8 +438,10 @@ class ConversationClient(ResourceClient):
         return SessionPage(listed, None if following in (None, "") else identifier(following), boolean(row.get("has_more")))
 
     def create(self, *, request_id: str, mode: str = "text", recall_scope: Optional[Mapping[str, object]] = None,
-               persona: Optional[str] = None, persona_fingerprint: Optional[str] = None) -> Session:
-        """Open a session; the same ``request_id`` again is the same command, not a second session."""
+               persona: Optional[str] = None, persona_fingerprint: Optional[str] = None,
+               time_zone: Optional[str] = None) -> Session:
+        """Open a session; the same ``request_id`` again is the same command, not a second session.
+        ``time_zone`` is the person's, for a server whose capabilities have ``time_zone``."""
         body: Dict[str, object] = {"request_id": identifier(request_id), "capture": True,
                                    "mode": _choice(mode, ("text", "voice"), "mode")}
         if recall_scope:
@@ -444,6 +450,8 @@ class ConversationClient(ResourceClient):
             body["persona"] = identifier(persona)
         if persona_fingerprint is not None:
             body["persona_fingerprint"] = text(persona_fingerprint, 64, "persona fingerprint")
+        if time_zone is not None:
+            body["time_zone"] = text(time_zone, 64, "time zone")
         self._check("conversations", mutation=True)
         return Session.from_json(self._conflicts("POST", "/v1/conversations", json=bounded_body(body)),
                                  expected_space=self.expected_space)

@@ -51,6 +51,22 @@ def test_create_names_the_request_and_returns_the_session_of_the_expected_space(
         conversations.create(request_id='new-2')
 
 
+def test_a_session_is_opened_in_the_persons_time_zone(fixture):
+    server, conversations = fixture
+    assert conversations.capabilities().time_zone is False
+    server.route('GET', '/v1/conversations/capabilities', 200, {**CONVERSATION_CAPS, 'time_zone': True})
+    assert conversations.capabilities().time_zone is True
+    server.route('POST', '/v1/conversations', 200, {**SESSION, 'time_zone': 'Europe/Lisbon'})
+    session = conversations.create(request_id='new-1', time_zone='Europe/Lisbon')
+    assert server.requests[-1].json == {'request_id': 'new-1', 'capture': True, 'mode': 'text', 'time_zone': 'Europe/Lisbon'}
+    assert session.time_zone == 'Europe/Lisbon'
+    server.route('POST', '/v1/conversations', 200, SESSION)
+    assert conversations.create(request_id='new-2').time_zone is None
+    for bad in ('', 'x' * 65, 5):
+        with pytest.raises(SconeError):
+            conversations.create(request_id='new-3', time_zone=bad)
+
+
 def test_a_stale_revision_is_a_conflict_carrying_the_revision_the_server_holds(fixture):
     server, conversations = fixture
     server.route('POST', '/v1/conversations/s1/turns', 409, {'error': 'stale revision', 'revision': 5})

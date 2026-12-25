@@ -9,8 +9,11 @@ instant and sort differently as text.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import re
+from zoneinfo import ZoneInfo
+
+from .errors import InvalidInput
 
 RFC3339 = "%Y-%m-%dT%H:%M:%S.%fZ"
 
@@ -26,7 +29,7 @@ def now_rfc3339() -> str:
 def format_rfc3339(value: datetime) -> str:
     """Millisecond UTC, ``Z`` suffix, like the Rust core emits."""
     utc = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
+    return utc.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
 
 
 def parse_rfc3339(text: str) -> datetime:
@@ -84,3 +87,22 @@ def epoch_micros(text: str) -> int:
 
 def is_before_or_at(candidate: str, boundary: str) -> bool:
     return parse_rfc3339(candidate) <= parse_rfc3339(boundary)
+
+
+ZONE_SHAPE = r"[+-]\d\d:\d\d|[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*"
+
+
+def named_zone(name: object) -> tzinfo:
+    """The time zone an IANA name (``Europe/Berlin``) or a fixed offset
+    (``+02:00``) stands for."""
+    if isinstance(name, str) and len(name) <= 64:
+        offset = re.fullmatch(r"([+-])([01]\d|2[0-3]):([0-5]\d)", name)
+        if offset:
+            sign, hours, minutes = offset.groups()
+            delta = timedelta(hours=int(hours), minutes=int(minutes))
+            return timezone(-delta if sign == "-" else delta)
+        try:
+            return ZoneInfo(name)
+        except (KeyError, ValueError, OSError):
+            pass
+    raise InvalidInput(f"unknown time zone {name!r:.80}: give an IANA name like Europe/Berlin or an offset like +02:00")

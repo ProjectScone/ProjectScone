@@ -10,14 +10,16 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import tzinfo
 import hashlib
 import json
 from typing import cast
 
 from ..core.models import Chunk, Episode, Fact, FactLink
 from ..core.ports import TextFilter
-from ..core.timeutil import parse_rfc3339
+from ..core.timeutil import named_zone, parse_rfc3339
 from ..memory.engine import MemoryEngine, check_space
+from ..retrieval.dates import said_note
 from ..retrieval.evidence_graph import MAX_CHUNKS, MAX_FACTS, MAX_LINKS, MAX_SOURCES
 from ..retrieval.multihop import PointFactLinks, _source_matches, matches_subject_object
 from ..retrieval.recall_scope import RecallScope
@@ -132,6 +134,7 @@ class _Packet:
     graph_sources: dict[int, dict[str, object]]
     graph_chunks: dict[int, dict[str, object]]
     evidence_ids: tuple[str, ...]
+    zone: tzinfo | None = None
 
 
 def _packet(request: list[dict[str, object]], receipt: ContextReceipt, session_id: str) -> _Packet:
@@ -190,7 +193,8 @@ def _packet(request: list[dict[str, object]], receipt: ContextReceipt, session_i
             graph_chunks[_id(data.get("chunk_id"))] = node
     if len(graph_sources) > MAX_SOURCES or len(graph_chunks) > MAX_CHUNKS:
         raise _Changed()
-    return _Packet(block, revision, tuple(sources), tuple(claims), tuple(relations), graph_sources, graph_chunks, ids)
+    zone = None if receipt.get("date_notes") is None else named_zone(receipt["date_notes"])
+    return _Packet(block, revision, tuple(sources), tuple(claims), tuple(relations), graph_sources, graph_chunks, ids, zone)
 
 
 async def _capture(memory: MemoryEngine, space: str, scope: RecallScope, session_id: str,
@@ -238,6 +242,10 @@ async def _capture(memory: MemoryEngine, space: str, scope: RecallScope, session
         expected: dict[str, object] = {"chunk_id": chunk_id, "episode_id": episode_id, "text": chunk.text,
                                       "source": episode.source, "created_at": chunk.created_at}
         expected.update({key: episode.metadata[key] for key in ("project", "role") if key in episode.metadata})
+        note = (said_note(chunk.text, created_at=chunk.created_at, zone=packet.zone)
+                if packet.zone is not None and episode.kind == "conversation" else None)
+        if note is not None and "dates" in record:
+            expected["dates"] = note
         proof = packet.graph_chunks.get(chunk_id)
         data = _mapping(proof.get("data")) if proof is not None else {}
         if (chunk.chunk_id != chunk_id or chunk.space != space or chunk.episode_id != episode_id

@@ -110,6 +110,17 @@ def test_recreated_waiting_voice_cannot_attach_to_a_changed_persona(tmp_path):
         assert Model.seen == []
 
 
+def test_a_voice_session_says_it_uses_no_time_zone(tmp_path):
+    engine = asyncio.run(MemoryEngine(InMemoryDocumentStore(), InMemoryVectorIndex(), HashEmbedder()).open())
+    app = create_conversation_app(engine, KEYS, tmp_path / "j.db", None, catalog=catalog(), client_time_zones=True)
+    with TestClient(app) as client:
+        client.headers.update(AUTH)
+        spoken = create_voice(client, time_zone="America/Chicago").json()
+        typed = client.post("/v1/conversations", json={"request_id": "typed", "capture": True, "persona": "helper",
+                                                       "time_zone": "America/Chicago"}).json()
+    assert (spoken["mode"], spoken["time_zone"], typed["time_zone"]) == ("voice", None, "America/Chicago")
+
+
 def test_a_voice_session_needs_a_persona_and_waits_for_its_audio(service):
     ready = service.get("/v1/conversations/capabilities").json()
     assert ready["voice"] is True
