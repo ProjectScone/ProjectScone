@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 import gzip
 import io
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import threading
 import zlib
@@ -13,6 +13,7 @@ import pytest
 import requests
 
 from scone import Scone, SconeError
+from stub_server import QuietServer
 
 
 @contextmanager
@@ -60,7 +61,7 @@ def endpoint(
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = QuietServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(
         target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
     )
