@@ -14,6 +14,7 @@ import time
 import pytest
 
 from scone_memory import HashEmbedder, InMemoryDocumentStore, InMemoryVectorIndex, MemoryEngine, Record
+from scone_memory.backends.sqlite import SqliteDocumentStore
 from scone_memory.core.errors import InvalidInput, NotFound
 from scone_memory.core.validation import normalise_time
 from scone_memory.ingestion.distill import Distiller
@@ -107,9 +108,10 @@ def test_only_the_first_stretch_of_a_long_turn_is_read():
 WHEN = "2024-03-15T10:00:00Z"
 
 
-@pytest.fixture
-async def engine():
-    memory = await MemoryEngine(InMemoryDocumentStore(), InMemoryVectorIndex(), HashEmbedder()).open()
+@pytest.fixture(params=["memory", "sqlite"])
+async def engine(request, tmp_path):
+    documents = InMemoryDocumentStore() if request.param == "memory" else SqliteDocumentStore(tmp_path / "memory.db")
+    memory = await MemoryEngine(documents, InMemoryVectorIndex(), HashEmbedder()).open()
     yield memory
     await memory.close()
 
@@ -348,6 +350,17 @@ async def test_a_directive_the_person_closed_does_not_come_back_with_an_older_tu
     assert await engine.documents.get_episode("s", first) is not None
 
 
+async def test_a_directive_excluded_and_then_closed_starts_anew_when_it_is_said_again(engine, monkeypatch):
+    await said(engine, FRENCH, 15)
+    [fact] = await engine.facts("s")
+    await engine.exclude("s", fact.fact_id, "not wanted")
+    monkeypatch.setattr(engine, "clock", lambda: "2024-03-16T10:00:00.000Z")
+    await engine.close_fact("s", fact.fact_id, "over")
+    monkeypatch.setattr(engine, "clock", lambda: "2024-03-20T10:00:00.000Z")
+    await said(engine, FRENCH, 17)
+    assert await rows(engine) == [("2024-03-17", FRENCH)]
+
+
 async def test_closing_a_directive_in_one_space_leaves_the_one_it_is_merged_into(engine, monkeypatch):
     [other] = await engine.remember_many("t", [Record(FRENCH, kind="conversation", metadata={"role": "user"}, created_at="2024-03-14T10:00:00Z")])
     await record_directives(engine, "t", other.episode_id)
@@ -357,6 +370,20 @@ async def test_closing_a_directive_in_one_space_leaves_the_one_it_is_merged_into
         later.setattr(engine, "clock", lambda: "2024-03-16T10:00:00.000Z")
         await engine.close_fact("t", closed.fact_id, "in English there")
     await engine.merge_space("t", into="s", confirm="t")
+    assert await rows(engine) == [("2024-03-15", FRENCH)]
+
+
+@pytest.mark.parametrize("excluded_in", ["s", "t"])
+async def test_a_directive_excluded_in_one_space_stays_out_once_it_is_merged_with_its_copy(engine, excluded_in):
+    [other] = await engine.remember_many("t", [Record(FRENCH, kind="conversation", metadata={"role": "user"}, created_at="2024-03-14T10:00:00Z")])
+    await record_directives(engine, "t", other.episode_id)
+    await said(engine, FRENCH, 15)
+    [unwanted] = await engine.facts(excluded_in)
+    await engine.exclude(excluded_in, unwanted.fact_id, "not wanted")
+    await engine.merge_space("t", into="s", confirm="t")
+    assert await rows(engine) == [] and (await engine.profile("s")).static_facts == []
+    [kept_out] = [fact for fact in await engine.facts("s", include_excluded=True) if fact.excluded]
+    await engine.include("s", kept_out.fact_id)
     assert await rows(engine) == [("2024-03-15", FRENCH)]
 
 

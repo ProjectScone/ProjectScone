@@ -253,7 +253,8 @@ with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
   and the profile, unless another stored turn says the same. Saying it again brings it
   back. The claim itself stays in the ledger as other claims do; forgetting with
   `with_claims=exclude` takes it out of recall. A claim excluded that way, or by you,
-  stays out however often it is said again, until you include it.
+  stays out however often it is said again, and after its space is merged with one that
+  holds the same directive, until you include it.
 - Closing the claim ends the directive as of then: saying it again starts it anew, and
   forgetting that later turn does not bring the earlier one back.
 - Of three or more turns with the same sentence and the same recorded time, two are

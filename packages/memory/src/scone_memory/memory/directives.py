@@ -429,10 +429,11 @@ async def _by_text(engine: "MemoryEngine", space: str, subject: str, predicate: 
 async def _standing(engine: "MemoryEngine", space: str, alike: Sequence["Fact"], when: str) -> tuple[_Saying, "Fact"] | None:
     """Of the claims ``alike`` in every word, the newest that holds, with the
     last turn that says it by ``when``: one still stored, and the person's.
-    None when no claim holds or no such turn is left. Closing a claim ended
-    what was said before, so an older saying cannot hold up a later claim."""
-    current = [fact for fact in alike if fact.status == "active" and not fact.excluded and fact.holds_at(when)]
-    if not current:
+    None when no claim holds, when one that does is excluded, or when no such
+    turn is left. Closing a claim ended what was said before, so an older
+    saying cannot hold up a later claim."""
+    current = [fact for fact in alike if fact.status == "active" and fact.holds_at(when)]
+    if not current or any(fact.excluded for fact in current):
         return None
     until = parse_rfc3339(when)
     ended = max((parse_rfc3339(fact.valid_until) for fact in alike
