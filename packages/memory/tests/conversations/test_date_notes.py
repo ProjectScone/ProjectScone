@@ -10,6 +10,7 @@ import pytest
 from scone_memory import HashEmbedder, InMemoryDocumentStore, InMemoryEventLog, InMemoryVectorIndex, MemoryEngine
 from scone_memory.api.conversations import create_conversation_app
 from scone_memory.core.errors import InvalidInput
+from scone_memory.core.timeutil import format_rfc3339, parse_rfc3339
 from scone_memory.memory.engine import Record
 from scone_memory.realtime.context import MemoryContext
 from scone_memory.realtime.evidence_answer import _parse, build_evidence_cards
@@ -120,6 +121,11 @@ async def test_a_note_that_does_not_fit_gives_way_and_its_passage_stays():
         assert [("dates" in row, row["text"]) for row in sources(request)] == [(dated, DENTIST)]
         evidence = await prepare_review_evidence(engine, "s", RecallScope.validated(), "now", request, receipt)
         assert evidence is not None and await evidence.validate()
+
+
+def test_a_year_before_1000_keeps_its_four_digits():
+    for text in ("0001-01-01T00:00:00.000Z", "0987-06-05T04:03:02.001Z", "2026-12-25T10:00:00.999Z"):
+        assert format_rfc3339(parse_rfc3339(text)) == text
 
 
 async def test_a_record_with_an_impossible_time_does_not_cost_the_turn_its_evidence():

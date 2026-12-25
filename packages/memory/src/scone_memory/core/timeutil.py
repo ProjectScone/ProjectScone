@@ -29,7 +29,7 @@ def now_rfc3339() -> str:
 def format_rfc3339(value: datetime) -> str:
     """Millisecond UTC, ``Z`` suffix, like the Rust core emits."""
     utc = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
+    return utc.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
 
 
 def parse_rfc3339(text: str) -> datetime:
