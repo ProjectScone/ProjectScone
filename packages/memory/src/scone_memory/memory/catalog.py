@@ -187,7 +187,12 @@ async def _one_revision(engine: "MemoryEngine", space: str, limit: int, kept: Pr
     # Newest first, and only as many as restatements will be counted for:
     # each count is a read of its own.
     active.sort(key=lambda fact: (fact.valid_from, fact.fact_id), reverse=True)
-    candidates = await still_said(engine, space, active[:MAX_PROFILE_CANDIDATES])
+    candidates: list[Fact] = []
+    looked_at = 0
+    while len(candidates) < MAX_PROFILE_CANDIDATES and looked_at < len(active):
+        page = active[looked_at:looked_at + MAX_PROFILE_CANDIDATES - len(candidates)]
+        candidates.extend(await still_said(engine, space, page))
+        looked_at += len(page)
     said: dict[int, int] = {}
     restated: dict[int, list[str]] = {}
     affirmations = affirmation_store(documents)
@@ -203,7 +208,7 @@ async def _one_revision(engine: "MemoryEngine", space: str, limit: int, kept: Pr
     shown = ranked[:limit]
     placed = None if buckets is None else bucketed(
         ranked, read.facts, restated=restated, rules=rules, bounds=buckets, now=now,
-        many_valued=engine.many_valued, candidates_truncated=len(active) > MAX_PROFILE_CANDIDATES)
+        many_valued=engine.many_valued, candidates_truncated=looked_at < len(active))
     recent = [RecentActivity(e.episode_id, e.content[:200], e.created_at)
               for e in await documents.recent_episodes(space, limit)]
     ended = await documents.revision(space)

@@ -332,6 +332,84 @@ async def test_a_directive_is_dated_by_the_last_time_it_was_said(engine):
     assert await rows(engine) == [("2024-03-15", FRENCH), ("2024-03-16", "From now on, answer in German.")]
 
 
+async def test_a_directive_the_person_closed_does_not_come_back_with_an_older_turn(engine, monkeypatch):
+    """Closing it ended every saying before then, so only a later one, or
+    none, can hold it up."""
+    first = await said(engine, FRENCH, 15)
+    [fact] = await engine.facts("s")
+    monkeypatch.setattr(engine, "clock", lambda: "2024-03-16T10:00:00.000Z")
+    await engine.close_fact("s", fact.fact_id, "in English again")
+    monkeypatch.setattr(engine, "clock", lambda: "2024-03-20T10:00:00.000Z")
+    assert await rows(engine) == []
+    again = await said(engine, FRENCH, 17)
+    assert await rows(engine) == [("2024-03-17", FRENCH)]
+    await engine.forget("s", again)
+    assert await rows(engine) == [] and (await engine.profile("s")).static_facts == []
+    assert await engine.documents.get_episode("s", first) is not None
+
+
+async def test_closing_a_directive_in_one_space_leaves_the_one_it_is_merged_into(engine, monkeypatch):
+    [other] = await engine.remember_many("t", [Record(FRENCH, kind="conversation", metadata={"role": "user"}, created_at="2024-03-14T10:00:00Z")])
+    await record_directives(engine, "t", other.episode_id)
+    [closed] = await engine.facts("t")
+    await said(engine, FRENCH, 15)
+    with monkeypatch.context() as later:
+        later.setattr(engine, "clock", lambda: "2024-03-16T10:00:00.000Z")
+        await engine.close_fact("t", closed.fact_id, "in English there")
+    await engine.merge_space("t", into="s", confirm="t")
+    assert await rows(engine) == [("2024-03-15", FRENCH)]
+
+
+async def test_a_chat_forgotten_and_imported_again_is_followed_again(engine):
+    """Its turns come back with their own times, so nothing about the claim
+    looks new but the turn that says it."""
+    for key in ("first", "second", "third"):
+        episode = await turn(engine, FRENCH, key=key)
+        await record_directives(engine, "s", episode)
+        assert (await standing_directives(engine, "s")).episode_ids == (episode,)
+        await engine.forget("s", episode)
+        assert await rows(engine) == []
+
+
+async def test_two_turns_of_the_same_moment_each_hold_the_directive(engine):
+    first, second = [await turn(engine, FRENCH, key=key) for key in ("first", "second")]
+    for episode in (first, second):
+        await record_directives(engine, "s", episode)
+    await engine.forget("s", first)
+    assert await rows(engine) == [("2024-03-15", FRENCH)]
+    await engine.forget("s", second)
+    assert await rows(engine) == []
+
+
+async def test_a_space_restored_from_its_archive_shows_a_directive_once(engine):
+    episode = await said(engine, FRENCH, 15)
+    archive = [record async for record in engine.export("s")]
+    await engine.forget("s", episode)
+    await engine.import_records("s", archive, resurrect=True)
+    assert await rows(engine) == [("2024-03-15", FRENCH)]
+    assert [fact.object for fact in (await engine.profile("s")).static_facts] == [FRENCH]
+
+
+async def test_forgotten_directives_do_not_crowd_the_profile_or_the_count(engine, monkeypatch):
+    monkeypatch.setattr("scone_memory.memory.catalog.MAX_PROFILE_CANDIDATES", 3)
+    home = await turn(engine, "I live in Lisbon.", when="2024-03-01T10:00:00Z")
+    await engine.assert_fact("s", "user", "lives in", "Lisbon", valid_from="2024-03-01T10:00:00Z", source_episode_id=home)
+    for day in range(10, 15):
+        gone = await turn(engine, f"Always say it {day} times.", when=f"2024-03-{day}T10:00:00Z")
+        await record_directives(engine, "s", gone)
+        await engine.forget("s", gone)
+    await record_directives(engine, "s", await turn(engine, FRENCH, when="2024-03-09T10:00:00Z"))
+    assert [fact.object for fact in (await engine.profile("s")).static_facts] == [FRENCH, "Lisbon"]
+    block = await standing_directives(engine, "s", limit=1)
+    assert (block.held, block.omitted) == (1, 0)
+
+
+async def test_no_text_of_a_turn_is_kept_once_it_is_read(engine):
+    await said(engine, f"{FRENCH} My locker code is 4417.", 15)
+    await shown(engine)
+    assert directives._PARSED and "4417" not in repr(directives._PARSED) and "French" not in repr(directives._PARSED)
+
+
 @pytest.mark.parametrize("filler", ["." * 19_000, "I like " * 2_700, "?!" * 9_500], ids=["dots", "likes", "marks"])
 def test_no_turn_takes_long_to_read(filler):
     started = time.process_time()
