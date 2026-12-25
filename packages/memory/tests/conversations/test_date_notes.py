@@ -138,6 +138,12 @@ async def test_an_evidence_card_carries_the_days_of_its_passage():
         assert DENTIST in card.text and (IN_CHICAGO in card.text) is held
 
 
+async def test_a_card_that_fits_without_its_days_is_offered_without_them():
+    request, _ = await prepared(await memory(said(DENTIST)), date_notes="America/Chicago")
+    [card] = build_evidence_cards(request[0]["content"], max_bytes=256).cards
+    assert DENTIST in card.text and "Friday" not in card.text
+
+
 async def test_a_look_back_over_recent_chats_is_dated_too():
     request, receipt = await prepared(await memory(said(DENTIST)), "What have we discussed recently?", date_notes="America/Chicago")
     assert receipt["retrieval_mode"] == "overview"

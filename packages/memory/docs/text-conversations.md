@@ -221,7 +221,8 @@ The message itself is unchanged, and the receipt's `date_notes` names the zone.
 - "Today" and "tonight" have no note, though the stored UTC date can be the next day.
 - A message stored at exactly midnight UTC is taken to be dated by its day alone. A chat
   export imported without its time zone is read as UTC, so give the zone when importing.
-- A note that does not fit the byte limit is left out before its passage is.
+- A note that does not fit the byte limit is left out before its passage is. Notes that do
+  fit take room from later passages when the limit is tight.
 
 `TextConversation(..., standing_directives=True)`, or `SCONE_CONVERSATIONS_DIRECTIVES=1`
 on a server, carries what a person asked of every answer. "Always use APA style when
@@ -253,7 +254,9 @@ with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
   back. The claim itself stays in the ledger as other claims do; forgetting with
   `with_claims=exclude` takes it out of recall. A claim excluded that way, or by you,
   stays out however often it is said again, until you include it.
-- Of two turns with the same sentence and the same recorded time, only the first is
+- Closing the claim ends the directive as of then: saying it again starts it anew, and
+  forgetting that later turn does not bring the earlier one back.
+- Of three or more turns with the same sentence and the same recorded time, two are
   remembered as having said it.
 - A turn read for directives is still read for facts when claims are distilled.
 

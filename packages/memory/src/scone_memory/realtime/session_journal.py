@@ -187,7 +187,8 @@ class SessionJournal:
         if persona_fingerprint is not None and (persona is None or not isinstance(persona_fingerprint, str)
                                                 or not re.fullmatch(r"[0-9a-f]{16}", persona_fingerprint)):
             raise InvalidInput("persona_fingerprint must accompany a persona as 16 hex characters")
-        if time_zone is not None and (not isinstance(time_zone, str) or not re.fullmatch(ZONE_SHAPE, time_zone)):
+        if time_zone is not None and (not isinstance(time_zone, str) or len(time_zone) > 64
+                                      or not re.fullmatch(ZONE_SHAPE, time_zone)):
             raise InvalidInput("time zone must be an IANA name or an offset like +02:00")
         scope = RecallScope.from_mapping(recall_scope).as_dict()
         # Preserve replay signatures from pre-scope journals for empty scopes;

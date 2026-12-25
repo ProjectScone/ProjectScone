@@ -47,18 +47,27 @@ _COUNTS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5
 _SETTERS = frozenset({"in", "during", "since", "until", "till", "from", "by", "of", "throughout", "before",
                       "after", "early", "late", "mid", "around"})
 
-_LARGER = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million"
+_LARGER = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|dozen"
+_ANY_COUNT = r"(?:\d{1,3}|" + "|".join(_COUNTS) + "|" + _LARGER + ")"
+_DASH = r"[-\u2010-\u2013\u2212]"
 _COUNT_BEFORE = re.compile(
-    r"(?:[\d.,/\-\u2010-\u2013]"
-    r"|\b(?:" + _LARGER + r"|point|half|quarters?(?:\s+of)?|(?:day|week|month|year)s?,?)\s+"
-    r"|\b(?:\d+|" + "|".join(_COUNTS) + "|" + _LARGER + r"|(?:day|week|month|year)s?,?)\s+(?:and|or|to)\s+)$")
+    r"(?:[\d.,/]|" + _DASH
+    + r"|\b" + _ANY_COUNT + r"\s*(?:" + _DASH + r"|,)\s*"
+    + r"|\b" + _ANY_COUNT + r"\s+(?:or|to)\s+"
+    + r"|\b(?:" + _LARGER + r")\s+(?:(?:and|plus|&)\s+)?"
+    + r"|\b" + _ANY_COUNT + r"\s+(?:day|week|month|year|decade|wk|mo|mth|yr)s?\.?,?\s+(?:(?:and|plus|&)\s+)?"
+    + r"|\b(?:point|half|quarters?(?:\s+of)?|over|under|than|almost|nearly)\s+)$")
 _WHOSE = re.compile(r"\b(?:my|our|your|his|its|their)\s+$")
-_PART_OF = re.compile(r"\s+of\b")
+_THE = re.compile(r"\bthe\s+$")
+_UNTIL_NOW = re.compile(r"\b(?:in|over|for|during|within|throughout)\s+$")
+_PART_OF = re.compile(r"\s+of\b(?!\s+course\b)")
+_BEFORE = re.compile(r"\s+before\b")
 _PLACED = re.compile(r"\s+(?:in|at|on)\b")
 _AGO = re.compile(r"\s+ago\b")
 _NEARBY = 40
 
 _MONTH = "(?P<{}>" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.?"
+_IN_A_MONTH = re.compile(r"\s+in\s+(?:" + "|".join(_MONTHS) + r")\b")
 _COUNT = r"(?P<count>\d{1,3}|" + "|".join(_COUNTS) + ")"
 _UNIT = r"(?P<unit>day|week|month|year)s?"
 _ORDINAL = r"(?:st|nd|rd|th)?"
@@ -263,14 +272,19 @@ def _part_of_a_longer_time(match: re.Match[str], text: str) -> bool:
     if kind == "next_to":
         return False
     after = text[match.end():match.end() + _NEARBY]
-    if _PART_OF.match(after) or _WHOSE.search(before):
+    if kind == "past" and _AGO.match(after):
         return True
-    if kind == "past":
-        return _AGO.match(after) is not None
-    last = "last" in match.group().split()
-    if kind == "past_one":
-        return last and (match.group("ounit") == "day" or _PLACED.match(after) is not None)
-    return kind == "weekday" and re.match(r"\s+in\s+(?:" + "|".join(_MONTHS) + r")\b", after) is not None
+    if "last" not in match.group().split():
+        return False
+    if _WHOSE.search(before) or _PART_OF.match(after):
+        return True
+    if kind == "weekday":
+        return _THE.search(before) is not None or _IN_A_MONTH.match(after) is not None
+    if kind == "calendar":
+        return False
+    if match.groupdict()["ounit"] == "day" or _BEFORE.match(after):
+        return True
+    return _PLACED.match(after) is not None and _UNTIL_NOW.search(before) is None
 
 
 def _day_of(said: str | datetime | date) -> date:
@@ -313,10 +327,10 @@ def said_note(text: str, *, created_at: str, zone: tzinfo) -> str | None:
     moment = parse_rfc3339(created_at)
     try:
         day = moment.date() if moment.time() == time() else moment.astimezone(zone).date()
-    except OverflowError:
+        note = date_note(text, said=day)
+        return None if note is None else f"said {describe_days(day, day + timedelta(days=1))}; {note}"
+    except (ValueError, OverflowError):
         return None
-    note = date_note(text, said=day)
-    return None if note is None else f"said {describe_days(day, day + timedelta(days=1))}; {note}"
 
 
 def date_note(text: str, *, said: str | datetime | date) -> str | None:

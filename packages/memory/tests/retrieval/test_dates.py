@@ -205,7 +205,12 @@ def test_days_are_described_as_a_day_a_month_a_year_or_a_span(start, end, words)
     "It rained on the last day of March.", "The last day was the best.", "I hated the last year of college.",
     "The last week of June was hot.", "The last month in Rome was hard.", "I loved the last two weeks of term.",
     "My last two weeks there were hard.", "My last year of school was fun.", "His last month was hard.",
-    "We met on the last Friday of the month.", "We met on the last Friday in May.", "Our last Friday together was sad."])
+    "I left 1 yr 2 months ago.", "I left a year & 2 months ago.", "I left a year plus two months ago.", "I left 3 wks 2 days ago.",
+    "It broke 10 - 15 days ago.", "It broke 2\N{MINUS SIGN}3 days ago.", "It broke two, three days ago.",
+    "It broke a dozen and two days ago.", "I left a decade and two years ago.", "We met over a year ago.", "We met less than a month ago.",
+    "We met more than two years ago.", "The last two days in Rome were hot.", "I hated the last three months at Acme.",
+    "The last week before the wedding was wild.", "We met the last Friday before Christmas.",
+    "We met on the last Friday of the month.", "We met on the last Friday in May.", "Memorial Day is last Monday in May.", "Our last Friday together was sad."])
 def test_words_that_are_part_of_a_longer_time_are_not_dated(message):
     """No note is better than a wrong one: "twenty-two years ago" ends in
     "two years ago", and the last day of March is not yesterday."""
@@ -218,7 +223,11 @@ def test_words_that_are_part_of_a_longer_time_are_not_dated(message):
     ("I moved in May and two months ago I left.", "two months ago"), ("It snowed. 2 days ago it melted.", "2 days ago"),
     ("I ran a lot over the past two weeks.", "the past two weeks"), ("The past day was calm.", "The past day"),
     ("I have been ill for the last week.", "the last week"), ("I turned 22 two years ago.", "two years ago"),
-    ("It took a day and yesterday it was done.", "yesterday")])
+    ("It took a day and yesterday it was done.", "yesterday"),
+    ("I went to work this month 3 days ago.", "3 days ago"), ("This week, two days ago, I fell.", "two days ago"),
+    ("He is 30 and two days ago he left.", "two days ago"), ("The trip - two years ago - was great.", "two years ago"),
+    ("I shipped it in the last month at work.", "the last month"), ("I loved the past two weeks of rain.", "the past two weeks"),
+    ("I saw him last Friday of course.", "last Friday"), ("Over the last two weeks in Rome I walked.", "the last two weeks")])
 def test_words_beside_a_time_leave_it_dated(message, words):
     assert [found.words for found in relative_dates(message, said=SAID)] == [words]
 
@@ -228,6 +237,13 @@ def test_words_beside_a_time_leave_it_dated(message, words):
 def test_a_time_no_calendar_can_place_has_no_note(created_at, zone):
     assert said_note("Nothing here.", created_at=created_at, zone=named_zone(zone)) is None
     assert said_note("I ran three years ago and the past 5 years were hard.", created_at=created_at, zone=named_zone(zone)) is None
+
+
+@pytest.mark.parametrize("message", ["I ran yesterday.", "The past 29 days were hard."])
+@pytest.mark.parametrize("created_at", ["9999-12-31T23:59:59Z", "9999-12-31T00:00:00Z", "9999-12-30T12:00:00Z"])
+@pytest.mark.parametrize("zone", ["UTC", "America/Chicago", "+05:00"])
+def test_the_last_day_there_is_never_fails(message, created_at, zone):
+    said_note(message, created_at=created_at, zone=named_zone(zone))
 
 
 def test_a_bare_day_is_that_day_in_every_zone():

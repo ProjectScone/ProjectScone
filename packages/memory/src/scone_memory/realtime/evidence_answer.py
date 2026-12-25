@@ -259,6 +259,7 @@ def _cards(material: _Material, max_cards: int, max_bytes: int) -> EvidenceCards
     protected_episodes: set[int] = set()
     standalone_quotes: dict[str, tuple[int, str]] = {}
     passage_quotes: dict[str, tuple[int, str]] = {}
+    undated: dict[str, EvidenceCard] = {}
 
     def add(kind: Literal["path","claim","passage"], parts: list[str], ids: list[str],
             ordered: tuple[int, ...] = (), steps: tuple[EvidenceStep, ...] = ()) -> None:
@@ -323,9 +324,11 @@ def _cards(material: _Material, max_cards: int, max_bytes: int) -> EvidenceCards
         covered.update(ids)
     for source in material.sources:
         if source.episode_id not in protected_episodes:
+            named = f"Recorded passage [chunk:{source.chunk_id}; episode:{source.episode_id}"
             dates = f"; {source.dates}" if source.dates else ""
-            add("passage",[f"Recorded passage [chunk:{source.chunk_id}; episode:{source.episode_id}{dates}]\n{source.text}"],
-                [f"chunk:{source.chunk_id}"])
+            add("passage",[f"{named}{dates}]\n{source.text}"], [f"chunk:{source.chunk_id}"])
+            if dates:
+                undated[proposals[-1].id] = proposals[-1].model_copy(update={"text": f"{named}]\n{source.text}"})
             passage_quotes[proposals[-1].id] = (source.episode_id, source.text)
     retained: list[EvidenceCard] = []
     omitted = 0
@@ -337,10 +340,12 @@ def _cards(material: _Material, max_cards: int, max_bytes: int) -> EvidenceCards
         if passage_quotes.get(card.id) in offered_quotes:
             deduplicated += 1
             continue
-        if len(retained) >= max_cards or _payload((*retained,card)) > max_bytes:
+        fitting = next((form for form in (card, undated.get(card.id))
+                        if form is not None and _payload((*retained,form)) <= max_bytes), None)
+        if len(retained) >= max_cards or fitting is None:
             omitted += 1
         else:
-            retained.append(card)
+            retained.append(fitting)
             if card.id in standalone_quotes:
                 offered_quotes.add(standalone_quotes[card.id])
     return EvidenceCards(tuple(retained),omitted,omitted>0,deduplicated)
