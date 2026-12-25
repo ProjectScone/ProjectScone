@@ -209,11 +209,11 @@ def test_a_reply_is_returned_when_its_directives_cannot_be_read(host, monkeypatc
     assert "db.internal" not in response.text
 
 
-def test_a_reply_does_not_wait_for_a_stuck_ledger(host, monkeypatch):
+def test_a_reply_waits_for_a_slow_ledger_only_as_long_as_a_search(host, monkeypatch):
     told = host(standing_directives=True, recall_timeout=0.2)
 
     async def stuck(*_args, **_options):
-        await asyncio.sleep(30)
+        await asyncio.sleep(1)
 
     monkeypatch.setattr(told.engine, "assert_fact", stuck)
     assert told.ask(STANDING).json()["scone"]["directives"]["read"] == {"status": "timeout"}

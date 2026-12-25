@@ -33,6 +33,7 @@ from ..retrieval.listwise import ListwiseReranker
 from ..retrieval.person_turns import PERSON, PersonTurns, add_person_turns
 from ..providers.llm import ChatModel
 from ..retrieval.overview import OverviewResult
+from ..core.embedding import shared_query_vectors
 from ..core.models import Fact, RecallItem, RecallResult
 from ..core.ports import TextFilter
 from ..core.timeutil import named_zone
@@ -560,9 +561,10 @@ class MemoryContext:
         conversation asked for it -- the space's standing claims in front
         of every turn, whatever recall found."""
         directives = await self._read_directives() if self._standing_directives else None
-        request, receipt = await self._recall_context(
-            messages, admit_turn_ids=admit_turn_ids,
-            shown_facts=frozenset(directives.fact_ids if isinstance(directives, DirectiveBlock) else ()))
+        with shared_query_vectors():
+            request, receipt = await self._recall_context(
+                messages, admit_turn_ids=admit_turn_ids,
+                shown_facts=frozenset(directives.fact_ids if isinstance(directives, DirectiveBlock) else ()))
         if self._standing_profile is not None:
             await self._add_profile(request, receipt)
         if directives is not None:

@@ -91,7 +91,7 @@ passes `create_app(..., openai_chat_options={"recall_limit": 12})`.
 | `SCONE_CONVERSATIONS_SESSION_TURNS`, `SCONE_CONVERSATIONS_PERSON_TURNS` | `session_turns`, `person_turns` | turns added beside the found ones, and the person's own turns searched for themselves |
 | `SCONE_CONVERSATIONS_TIME_ZONE` | `date_notes` | dates "yesterday" and the like in recalled messages |
 | `SCONE_CONVERSATIONS_DIRECTIVES` | `standing_directives` | reads each kept user message for standing instructions, and shows them on every later request in the space |
-| `SCONE_CONVERSATIONS_RECALL_TIMEOUT` | `recall_timeout` | seconds one search may take, 2 unless set; allow for a remote embedder, because a search that runs out leaves the request without memory |
+| `SCONE_CONVERSATIONS_RECALL_TIMEOUT` | `recall_timeout` | seconds the search may take, 2 unless set; allow for a remote embedder, because a search that runs out leaves the request without memory. The searches that session and person turns add get at most one second each and use the question's vector from the first. Looking up a named session's own turns is not bounded by it |
 
 `X-Scone-Time-Zone` names the zone one request was sent from, an IANA name or an
 offset like `+02:00`, over the server's. A name this host does not know is passed
@@ -103,7 +103,10 @@ more than the person's standing. They are read after the reply, once the message
 kept, so they hold from the next request on. They belong to the space, as every
 memory here does. Leave the setting off where one key serves several people, or where
 the application writes instructions of its own into the user message: "always answer
-in JSON" in such a template would be kept as the person's wish.
+in JSON" in such a template would be kept as the person's wish, and so would one in a
+document the person pasted. A directive the block did not show, or a turn that
+states one, can still be recalled into the system prompt as background, like anything
+else that was said.
 
 Adaptive retrieval, answer grounding, follow-up queries and tool mode do not apply to
 this route.

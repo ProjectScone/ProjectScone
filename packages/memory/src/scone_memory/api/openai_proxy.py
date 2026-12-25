@@ -35,6 +35,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ..core.embedding import shared_query_vectors
 from ..core.errors import InvalidInput
 from ..core.timeutil import ZONE_SHAPE, named_zone
 from ..memory.directives import read_turn_directives
@@ -303,8 +304,9 @@ def mount_openai_proxy_routes(app: FastAPI, engine: MemoryEngine, space_for: Cal
 
         turns: list[dict[str, object]] = [{"role": role, "content": text} for role, text in texts
                                           if role in ("user", "assistant")]
-        recall, wrapped, injected, directives, shown = await _recalled(
-            engine, space, session_id, named is not None, turns, settings)
+        with shared_query_vectors():
+            recall, wrapped, injected, directives, shown = await _recalled(
+                engine, space, session_id, named is not None, turns, settings)
         system_parts = [text for role, text in texts if role in ("system", "developer")]
         if wrapped is not None:
             system_parts.append(wrapped)
