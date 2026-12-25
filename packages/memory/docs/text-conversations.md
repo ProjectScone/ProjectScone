@@ -147,6 +147,130 @@ their order in the block changes. Off by
 default (`"ranked"`): the benefit is the literature's ("lost in the middle"),
 not yet measured on this engine.
 
+`TextConversation(..., recall_limit=5, max_context_bytes=8000)` bounds what one
+turn recalls: at most that many ranked passages (1..20), in a block of at most
+that many bytes (512..64000). `session_turns=1` (0..4, default 0) also shows
+the turns said either side of each found turn, read from its own session,
+within the same bytes and at most 24 passages in all. `person_turns=20` (0..20,
+default 0) also searches the records whose `role` is `user` on their own, and
+alternates them with the ordinary ranking before the two bounds apply. What the
+person said is often one short sentence among long replies on the same subject,
+and the replies outrank it. Records with no such role add nothing, and in a
+conversation between two people, where one of them is recorded as `user`, it
+favours that one. Served text conversations take the four from the environment,
+with `standing_directives` and `date_notes` (below), on `scone serve` and on
+`scone serve-conversations --model-factory`:
+
+| Setting | Default | Range |
+|---|---|---|
+| `SCONE_CONVERSATIONS_PASSAGES` | 5 | 1..20 |
+| `SCONE_CONVERSATIONS_CONTEXT_BYTES` | 8000 | 512..64000 |
+| `SCONE_CONVERSATIONS_SESSION_TURNS` | 0 | 0..4 |
+| `SCONE_CONVERSATIONS_PERSON_TURNS` | 0 | 0..20 |
+| `SCONE_CONVERSATIONS_DIRECTIVES` | 0 | 0 or 1 |
+| `SCONE_CONVERSATIONS_TIME_ZONE` | unset | an IANA name or an offset like `+02:00` |
+
+The turns of the conversation being held are not recalled into it while the model
+still has them; a turn that has left its window can be. When they fill the search
+and leave fewer earlier passages than the count asks for, or `SCONE_SIMILARITY_FLOOR`
+finds the ones they left weak, the search runs once more without them. The receipt's
+`past_search` says how that ended: `prepared`, `partial` (it ran out of places or
+time before enough were found), `weak` (no earlier passage was strong enough to
+show), `timeout` or `unavailable`. That search reads 200 candidates from each index,
+and 1000 when those were not enough, as on a store that cannot filter by
+conversation; `SCONE_RECALL_CANDIDATES`, when set, replaces both.
+Each search writes its own recall event.
+
+Feedback on a recalled passage names the recall that returned it: the one under its chunk ID
+in the receipt's `found_by_recall` when it is there, and `recall_event_id` otherwise.
+A turn that `SCONE_CONVERSATIONS_SESSION_TURNS` added beside a recalled one was
+returned by no recall, and feedback on it is refused.
+
+Whichever bound is met first ends the block. Short records, such as chat
+turns, meet the passage count long before the bytes, so raising the count
+alone shows more evidence inside the same byte bound. More passages are not
+better for every question: where recalled statements contradict each other, a
+model given more of them may answer from one side without saying so. Compare
+settings on your own questions before raising them.
+
+All six need `SCONE_CONVERSATIONS_JOURNAL`. Tool mode refuses them, history-only
+serving refuses them, and voice sessions and `POST /v1/openai/chat/completions`
+do not take them. Adaptive retrieval refuses session and person turns, and its own
+`SCONE_ADAPTIVE_MAX_EVIDENCE_BYTES` still bounds what it selects. Answer grounding
+refuses more than 32000 context bytes, because its check also reads the question
+and the recent history.
+
+`TextConversation(..., date_notes="America/Chicago")` works out what "yesterday" or
+"last month" meant in a recalled message. Models often get that wrong, and the stored
+time is UTC, so an evening message can carry the next day's date. Beside such a message
+the model is given the day it was said there and the days it meant:
+`"dates": "said Saturday 14 November 2026; \"yesterday\" = Friday 13 November 2026"`.
+The message itself is unchanged, and the receipt's `date_notes` names the zone.
+
+- A chat app need not ask the person. It sends `time_zone` when it opens the
+  conversation, in a browser
+  `Intl.DateTimeFormat().resolvedOptions().timeZone`, and that zone holds for the
+  conversation. `SCONE_CONVERSATIONS_TIME_ZONE` covers clients that send none. With
+  neither, there are no notes.
+- One zone reads every recalled message, including those the person wrote while
+  travelling and those imported from a chat kept elsewhere.
+- Only conversation messages have notes. A document is dated by its import.
+- "Last week", "two weeks ago" and a bare "on Friday" are left alone, since they do not
+  say which days they mean. So is a time the reader could get wrong: "twenty-two years
+  ago", "2.5 years ago", "the last day of March".
+- "Today" and "tonight" have no note, though the stored UTC date can be the next day.
+- Words that may belong to a longer or a different time have no note, even where the
+  meaning is plain: "over a year ago", "she came over two days ago", "happier than a year
+  ago", "the last two weeks in bed". A few rare phrases still get a wrong one, such as
+  "the year before last year" and "last month in 2019".
+- A message stored at exactly midnight UTC is taken to be dated by its day alone. A chat
+  export imported without its time zone is read as UTC, so give the zone when importing.
+- A note that does not fit the byte limit is left out before its passage is. Notes that do
+  fit take room from later passages when the limit is tight.
+
+`TextConversation(..., standing_directives=True)`, or `SCONE_CONVERSATIONS_DIRECTIVES=1`
+on a server, carries what a person asked of every answer. "Always use APA style when
+I ask about references" shares few words with "how should the bibliography look?", so
+recall rarely finds it. Each of the person's turns is read once it is stored, and a
+sentence that says it is an instruction or a preference ("always", "from now on",
+"whenever I ask", "I prefer") is recorded as a claim quoted from it. Those that hold
+go before every later turn in the space in a block of their own, at most 8000 bytes
+beside the recalled passages, newest kept first, and are left out of the claims shown
+with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
+`directive_bytes` and how many were left out.
+
+- No model reads the turn, so an instruction put in other words is not found.
+- Turns stored before the setting was on are not read by themselves.
+  `scone-memory --space SPACE directives` lists the directives in them with the day each was
+  said, and records them with `--apply`. Running it again records nothing twice.
+- The block belongs to the space. People who share a space share it, and a
+  conversation with a recall scope neither records directives nor is shown any. The
+  command reads the whole space, scoped conversations included, unless `--conditions`
+  narrows it by metadata.
+- A directive is shown only while a stored turn of the person's still says it. Assistant
+  replies, documents, tool results and claims written straight to the ledger are not shown
+  as directives. Text pasted into a message counts as the person's own, except fenced code
+  and lines quoted with `>`.
+- Each is dated by the last stored turn that says it, so going back to an earlier
+  instruction makes it the later one.
+- Forgetting that turn, or deleting its conversation, takes the directive out of the block
+  and the profile, unless another stored turn says the same. Saying it again brings it
+  back. The claim itself stays in the ledger as other claims do; forgetting with
+  `with_claims=exclude` takes it out of recall. A claim excluded that way, or by you,
+  stays out however often it is said again, until you include it.
+- Closing the claim ends the directive as of then: saying it again starts it anew, and
+  forgetting that later turn does not bring the earlier one back.
+- Merging two spaces that hold the same directive, or restoring an archive over one, leaves
+  a claim from each. The directive is shown once, and closing either claim ends it, but
+  excluding one leaves the other. A directive closed in one space and last said before then
+  in the other is closed once they are merged. Reopening it takes reopening every closed
+  claim of it, or saying it again.
+- Of several turns with the same sentence and the same recorded time, one may be all that is
+  remembered as having said it. If that one is forgotten, or an archive brings back a
+  forgotten turn, `scone-memory --space SPACE directives --apply` finds what the stored
+  turns say again.
+- A turn read for directives is still read for facts when claims are distilled.
+
 `MemoryContext(..., neighbor_chunks=1)` and
 `TextConversation(..., neighbor_chunks=1)` optionally read one stored chunk on
 each side of a ranked passage. The radius accepts 0..4 and defaults to 0.

@@ -1,6 +1,6 @@
 """Validated, immutable recall constraints for sessions and integrations."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import TypedDict, cast
 
@@ -14,6 +14,15 @@ class RecallScopeKwargs(TypedDict):
     source_prefix: str | None
     since: str | None
     until: str | None
+
+
+def outside_session(session_id: str, admit_turn_ids: Collection[str] = ()) -> dict[str, object]:
+    """The recall conditions that leave out one session's records, except the turns admitted by ID."""
+    kept: list[dict[str, object]] = [{"field": "session_id", "absent": True},
+                                     {"field": "session_id", "is": session_id, "not": True}]
+    if admit_turn_ids:
+        kept.append({"field": "turn_id", "in": sorted(admit_turn_ids)})
+    return {"any": kept}
 
 
 @dataclass(frozen=True)

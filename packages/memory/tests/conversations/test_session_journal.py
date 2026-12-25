@@ -1,5 +1,6 @@
 """Real SQLite lifecycle receipts; no provider or live memory fixtures."""
 
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -205,3 +206,33 @@ def test_session_pages_are_scoped_and_do_not_expose_create_keys(tmp_path):
         assert [first["items"][0]["session_id"], second["items"][0]["session_id"]] == expected
         assert first["has_more"] is True and second["has_more"] is False
         assert all("create_key" not in item for item in [*first["items"], *second["items"]])
+
+
+def test_a_session_keeps_the_time_zone_it_was_opened_in(tmp_path):
+    with SessionJournal(tmp_path / "sessions.db") as journal:
+        sid = journal.create("alpha", "new", time_zone="Europe/Lisbon")["session_id"]
+        plain = journal.create("alpha", "plain")["session_id"]
+        assert journal.get("alpha", sid)["time_zone"] == "Europe/Lisbon"
+        assert {item["session_id"]: item["time_zone"] for item in journal.sessions("alpha")["items"]} == {sid: "Europe/Lisbon", plain: None}
+        assert journal.create("alpha", "new", time_zone="Europe/Lisbon")["session_id"] == sid
+        with pytest.raises(Conflict):
+            journal.create("alpha", "new", time_zone="Asia/Tokyo")
+        with pytest.raises(InvalidInput, match="time zone"):
+            journal.create("alpha", "other", time_zone="Lis bon")
+        with pytest.raises(InvalidInput, match="time zone"):
+            journal.create("alpha", "other", time_zone="A" * 65)
+
+
+def test_a_journal_from_before_time_zones_keeps_its_sessions_and_replays(tmp_path):
+    path = tmp_path / "sessions.db"
+    with SessionJournal(path) as journal:
+        first = journal.create("alpha", "new", recall_scope={"kind": "file"}, persona="ana")
+    with sqlite3.connect(path) as db:
+        assert [json.loads(row[0]) for row in db.execute("SELECT signature FROM session_events")] == [
+            ["create", "text", {"kind": "file"}, "ana"]]
+        db.execute("ALTER TABLE sessions DROP COLUMN time_zone")
+        db.execute("PRAGMA user_version=4")
+    with SessionJournal(path) as journal:
+        assert journal.create("alpha", "new", recall_scope={"kind": "file"}, persona="ana") == first
+        assert journal.get("alpha", first["session_id"])["time_zone"] is None
+        assert journal.create("alpha", "later", time_zone="UTC")["session_id"]

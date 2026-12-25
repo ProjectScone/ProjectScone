@@ -48,6 +48,11 @@ floor has no default because the right value depends on the embedder:
 no-evidence questions it would catch and how many answerable ones it
 would wrongly withhold, and that sweep is where a floor comes from.
 
+In a conversation's ordinary search the floor is judged without that
+conversation's own current messages: the one being answered is often stored
+already, and would match itself. Where what is left looks weak, the search runs
+once more without the conversation to be sure.
+
 `lanes=text` or `lanes=vector` (CLI `--lanes`) runs one lane alone; both
 run by default. A lane not asked for is not run at all: a text-only
 recall makes no embedding call, which suits an exact code or identifier

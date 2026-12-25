@@ -823,6 +823,7 @@ async def recall(
                 lanes={lane: r[chunk.chunk_id] for lane, r in ranks.items() if chunk.chunk_id in r},
                 created_at=chunk.created_at,
                 source=episode.source if episode else None,
+                kind=episode.kind if episode else None,
                 tags=episode.tags if episode else (),
                 metadata=dict(episode.metadata) if episode else {},
                 start=chunk.start,

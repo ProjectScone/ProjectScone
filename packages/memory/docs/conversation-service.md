@@ -429,6 +429,18 @@ for a different command or acting on an old revision raises `Conflict`; its
 State and event insertion commit together. Replay returns `events`, `next_after`
 and `has_more`, with page limits of 1–200.
 
+A create request may carry `time_zone`, an IANA name or an offset like `+02:00`: the
+zone the person is in, which a browser already knows. Recalled messages that say
+"yesterday" are then dated in it (see `docs/text-conversations.md`). The
+capability `time_zone: true` says the server uses it; send it only then, since a
+server from before it refuses the field. A name that is not a zone's
+shape is refused with HTTP 422; a zone this host does not know, or a server that
+uses none, opens the conversation and returns `time_zone: null`, as a voice session
+does. The name is kept as sent, so a retry finds its conversation, and a server that
+later knows the zone uses it. It is part of the
+create command and stays for the conversation's life, resumption included. Journal
+schema 5 adds it; sessions from before have none.
+
 `create(..., recall_scope={...})` records immutable session recall constraints.
 `get()` and `sessions()` expose the canonical `recall_scope` mapping. Journal
 schema 3 upgrades schema 1 and 2 transactionally, retaining existing sessions,

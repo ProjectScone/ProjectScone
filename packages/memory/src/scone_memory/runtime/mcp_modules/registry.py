@@ -13,6 +13,7 @@ from ...memory.engine import MemoryEngine, Profile, check_space, normalise_term
 from ...core.errors import SconeError
 from ...core.models import Added, Episode, Fact, RecallResult
 from ...entities.mentions import is_mention
+from ...memory.directives import is_directive
 
 MAX_CONTENT = 100_000
 MAX_QUERY = 1_000
@@ -226,7 +227,8 @@ async def pending_episodes(engine: MemoryEngine, space: str, limit: int) -> list
     """
     check_space(space)
     facts = await engine.documents.list_facts(space, include_closed=True)
-    distilled = {f.source_episode_id for f in facts if f.source_episode_id is not None and not is_mention(f)}
+    distilled = {f.source_episode_id for f in facts
+                 if f.source_episode_id is not None and not is_mention(f) and not is_directive(f)}
     recent = await engine.documents.recent_episodes(space, limit + len(distilled))
     return [e for e in recent if e.episode_id not in distilled][:limit]
 

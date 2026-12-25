@@ -42,7 +42,8 @@ async def passage_windows(memory: MemoryEngine, space: str, seeds: list[RecallIt
                 raise ReadMemoryError()
             center = items.index(anchor)
             ordered = sorted(enumerate(items), key=lambda pair: (abs(pair[0] - center), -pair[0]))
-            windows.append((seed.chunk_id, [item for _, item in ordered if item.chunk_id != seed.chunk_id]))
+            windows.append((seed.chunk_id, [item.model_copy(update={"kind": seed.kind}) for _, item in ordered
+                                            if item.chunk_id != seed.chunk_id]))
         except Exception:
             failed = True
     if await memory.documents.revision(space) != revision:

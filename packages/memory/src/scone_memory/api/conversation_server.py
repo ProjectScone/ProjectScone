@@ -106,12 +106,17 @@ def main(settings: Settings, *, journal: str, model_factory: str | None = None) 
         except Exception:
             print("cannot load model factory: check trusted module:callable and zero-argument signature", file=sys.stderr)
             return 2
+    from ..runtime.conversation_context import CONTEXT_VARIABLES, build_context_options
     from ..runtime.conversation_followup import build_followup
 
     followup = build_followup(settings)
     if followup and factory is None:
         # History-only serving searches nothing, so the setting would do nothing.
         print("SCONE_FOLLOWUP_QUERIES needs --model-factory: history-only serving searches no memory", file=sys.stderr)
+        return 2
+    context_options = build_context_options(settings)
+    if context_options and factory is None:
+        print(f"{', '.join(CONTEXT_VARIABLES)} need --model-factory: history-only serving searches no memory", file=sys.stderr)
         return 2
 
     async def run():
@@ -130,7 +135,8 @@ def main(settings: Settings, *, journal: str, model_factory: str | None = None) 
             deferred_capture = DeferredTextCapture(engine) if settings.conversations_capture == "deferred" else None
             app = create_conversation_app(engine, settings.keys, path, None,
                                           scoped_runtime_factory=scoped, deferred_capture=deferred_capture, dictation=dictation,
-                                          public_text_streaming=scoped is not None, text_resumption=scoped is not None, followup=followup)
+                                          public_text_streaming=scoped is not None, text_resumption=scoped is not None, followup=followup,
+                                          context_options=context_options, client_time_zones=scoped is not None)
             server = create_server(app, host=settings.host, port=settings.port)
             await server.serve()
             if not server.started:

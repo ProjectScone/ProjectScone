@@ -31,7 +31,7 @@ there.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 import re
 
 from ..core.timeutil import parse_rfc3339
@@ -47,7 +47,26 @@ _COUNTS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5
 _SETTERS = frozenset({"in", "during", "since", "until", "till", "from", "by", "of", "throughout", "before",
                       "after", "early", "late", "mid", "around"})
 
+_LARGER = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|dozen"
+_ANY_COUNT = r"(?:\d{1,3}|" + "|".join(_COUNTS) + "|" + _LARGER + ")"
+_DASH = r"[-\u2010-\u2013\u2212]"
+_COUNT_BEFORE = re.compile(
+    r"(?:[\d.,/]|" + _DASH
+    + r"|\b" + _ANY_COUNT + r"\s*(?:" + _DASH + r"|,)\s*"
+    + r"|\b" + _ANY_COUNT + r"\s+(?:or|to)\s+"
+    + r"|\b(?:" + _LARGER + r")\s+(?:(?:and|plus|&)\s+)?"
+    + r"|(?:\d|\b" + _ANY_COUNT + r"\s)\s*(?:(?:day|week|month|year|decade)s?|(?:wk|mo|mth|yr)s?\.?),?\s+(?:(?:and|plus|&)\s+)?"
+    + r"|\b(?:point|half|quarters?(?:\s+of)?|over|under|than|almost|nearly)\s+)$")
+_WHOSE = re.compile(r"\b(?:my|our|your|his|its|their)\s+$")
+_THE = re.compile(r"\bthe\s+$")
+_PART_OF = re.compile(r"\s+of\b(?!\s+course\b)")
+_BEFORE = re.compile(r"\s+before\b")
+_PLACED = re.compile(r"\s+(?:in|at|on)\b")
+_AGO = re.compile(r"\s+ago\b")
+_NEARBY = 40
+
 _MONTH = "(?P<{}>" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.?"
+_IN_A_MONTH = re.compile(r"\s+(?:in|of)\s+(?:" + "|".join(_MONTHS) + r")\b")
 _COUNT = r"(?P<count>\d{1,3}|" + "|".join(_COUNTS) + ")"
 _UNIT = r"(?P<unit>day|week|month|year)s?"
 _ORDINAL = r"(?:st|nd|rd|th)?"
@@ -241,6 +260,32 @@ def _certain_past(match: re.Match[str]) -> bool:
     return False
 
 
+def _part_of_a_longer_time(match: re.Match[str], text: str) -> bool:
+    """Whether the words around a past reading change what it means: the
+    count is the end of a longer one ("twenty-two years ago"), or "last"
+    is the final one of something ("the last day of March")."""
+    kind = match.lastgroup
+    before = text[max(0, match.start() - _NEARBY):match.start()]
+    if kind == "ago":
+        return _COUNT_BEFORE.search(before) is not None
+    if kind == "next_to":
+        return False
+    after = text[match.end():match.end() + _NEARBY]
+    if kind == "past" and (_AGO.match(after) or _IN_A_MONTH.match(after)):
+        return True
+    if "last" not in match.group().split():
+        return False
+    if _WHOSE.search(before) or _PART_OF.match(after):
+        return True
+    if kind == "weekday":
+        return _THE.search(before) is not None or _IN_A_MONTH.match(after) is not None
+    if kind == "calendar":
+        return False
+    if match.groupdict()["ounit"] == "day" or _BEFORE.match(after):
+        return True
+    return _PLACED.match(after) is not None
+
+
 def _day_of(said: str | datetime | date) -> date:
     if isinstance(said, str):
         return parse_rfc3339(said).date()
@@ -260,13 +305,31 @@ def relative_dates(text: str, *, said: str | datetime | date) -> tuple[RelativeD
     folded = "".join(f if len(f := c.casefold()) == 1 else c for c in text)
     found = []
     for match in _READINGS.finditer(folded):
-        if not _certain_past(match):
+        if not _certain_past(match) or _part_of_a_longer_time(match, folded):
             continue
-        days = _read(match, folded, day)
+        try:
+            days = _read(match, folded, day)
+        except (ValueError, OverflowError):
+            continue
         if days is None:
             continue
         found.append(RelativeDate(text[match.start():match.end()], match.start(), days[0], days[1]))
     return tuple(found)
+
+
+def said_note(text: str, *, created_at: str, zone: tzinfo) -> str | None:
+    """``date_note`` for a message stored at ``created_at``, with the day it
+    was said where it was said, which its UTC time may not show. Midnight UTC
+    to the millisecond is how a record dated only by its day is stored, so
+    that is the day itself. None when the message has no relative date, or
+    was said at a time ``zone`` cannot place."""
+    moment = parse_rfc3339(created_at)
+    try:
+        day = moment.date() if moment.time() == time() else moment.astimezone(zone).date()
+        note = date_note(text, said=day)
+        return None if note is None else f"said {describe_days(day, day + timedelta(days=1))}; {note}"
+    except (ValueError, OverflowError):
+        return None
 
 
 def date_note(text: str, *, said: str | datetime | date) -> str | None:
@@ -277,4 +340,4 @@ def date_note(text: str, *, said: str | datetime | date) -> str | None:
     found = relative_dates(text, said=said)
     if not found:
         return None
-    return "; ".join(f'"{item.words}" = {item.days()}' for item in found)
+    return "; ".join(dict.fromkeys(f'"{item.words}" = {item.days()}' for item in found))

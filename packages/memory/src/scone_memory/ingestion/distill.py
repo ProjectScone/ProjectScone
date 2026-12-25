@@ -28,6 +28,7 @@ from ..providers.llm import ChatModel, StructuredChatModel
 from ..core.models import Episode, Fact
 from ..core.timeutil import parse_rfc3339
 from ..entities.mentions import is_mention
+from ..memory.directives import is_directive
 
 EXTRACTION_PROMPT = """\
 You turn a piece of someone's memory into durable facts.
@@ -458,7 +459,7 @@ class Distiller:
         # A recognizer's mention cites the record it was read from without
         # reading it into claims, so it does not take the record off the queue.
         referenced = {f.source_episode_id for f in await documents.list_facts(space, include_closed=True)
-                      if not is_mention(f)}
+                      if not is_mention(f) and not is_directive(f)}
         # A memory past its forget_after is as good as forgotten: no model reads it.
         moment = parse_rfc3339(self.engine.clock())
         fresh = [

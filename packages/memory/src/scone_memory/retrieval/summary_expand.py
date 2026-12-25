@@ -486,7 +486,7 @@ async def expand_summaries(engine: "MemoryEngine", space: str, items: Sequence[R
             first_line, last_line, declaration = placed_in_file(episode, chunk)
             kept.append(RecallItem(
                 chunk_id=chunk.chunk_id, episode_id=chunk.episode_id, text=chunk.text, score=item.score,
-                created_at=chunk.created_at, source=episode.source, tags=episode.tags,
+                created_at=chunk.created_at, source=episode.source, kind=episode.kind, tags=episode.tags,
                 metadata=dict(episode.metadata), start=chunk.start, end=chunk.end,
                 first_line=first_line, last_line=last_line, declaration=declaration,
                 via_summary={"episode_id": item.episode_id, "chunk_id": item.chunk_id, "level": outcome.level,
