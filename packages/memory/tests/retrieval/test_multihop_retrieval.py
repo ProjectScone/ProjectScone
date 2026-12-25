@@ -176,7 +176,7 @@ async def test_current_asof_history_and_future_link(engine):
 async def test_untrusted_fact_cannot_be_a_seed_or_bridge(engine, change):
     facts = await chain(engine)
     changed = facts[1].model_copy(update=change)
-    # SQLite update_fact intentionally doesn't update quote/source; insert a changed record directly.
+    # update_fact doesn't write a quote; insert a changed record directly.
     data = changed.model_dump(exclude={"fact_id"})
     await engine.documents.update_fact(facts[1].model_copy(update={"excluded_reason": "replaced"}))
     bad = await engine.documents.insert_fact(NewFact(**data))

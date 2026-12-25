@@ -492,8 +492,8 @@ class PostgresDocumentStore:
     async def update_fact(self, fact: Fact) -> None:
         rows = await self._rows(
             f"UPDATE {self.schema}.facts SET object = %s, confidence = %s, valid_from = %s, valid_until = %s, status = %s,"
-            " closed_reason = %s, origin = %s, excluded_reason = %s, superseded_by = %s WHERE id = %s AND space = %s RETURNING id",
-            (fact.object, fact.confidence, fact.valid_from, fact.valid_until, fact.status, fact.closed_reason, fact.origin,
+            " closed_reason = %s, source_episode_id = %s, origin = %s, excluded_reason = %s, superseded_by = %s WHERE id = %s AND space = %s RETURNING id",
+            (fact.object, fact.confidence, fact.valid_from, fact.valid_until, fact.status, fact.closed_reason, fact.source_episode_id, fact.origin,
              fact.excluded_reason, fact.superseded_by, fact.fact_id, fact.space),
         )
         if not rows:

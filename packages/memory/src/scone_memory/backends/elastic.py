@@ -562,8 +562,8 @@ class ElasticsearchDocumentStore:
             doc={
                 "object": fact.object, "confidence": fact.confidence, "valid_from": fact.valid_from, "valid_until": fact.valid_until,
                 **_fact_time_keys(fact.valid_from, fact.valid_until),
-                "status": fact.status, "closed_reason": fact.closed_reason, "origin": fact.origin, "excluded_reason": fact.excluded_reason,
-                "superseded_by": fact.superseded_by,
+                "status": fact.status, "closed_reason": fact.closed_reason, "source_episode_id": fact.source_episode_id,
+                "origin": fact.origin, "excluded_reason": fact.excluded_reason, "superseded_by": fact.superseded_by,
             },
         )
 
