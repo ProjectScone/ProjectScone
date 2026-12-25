@@ -97,6 +97,22 @@ async def test_lancedb_from_the_environment(tmp_path):
         build_vectors(Settings.from_env({"SCONE_VECTORS": "lancedb"}))
 
 
+@needs_lancedb
+async def test_lancedb_refuses_a_table_whose_vectors_do_not_fit(tmp_path):
+    import lancedb
+    import pyarrow as pa
+
+    index = make("lancedb", tmp_path)
+    await index.ensure(3)
+    await index.ensure(3)
+    with pytest.raises(ValueError, match="holds 3-d vectors, embedder makes 4-d"):
+        await index.ensure(4)
+    lancedb.connect(str(tmp_path / "loose")).create_table(
+        index.table_name, schema=pa.schema([pa.field("vector", pa.list_(pa.float32()))]))
+    with pytest.raises(ValueError, match="does not hold fixed-size vectors"):
+        await type(index)(str(tmp_path / "loose")).ensure(3)
+
+
 @needs_milvus
 async def test_milvus_from_the_environment(tmp_path):
     engine = await build_engine(Settings.from_env({"SCONE_VECTORS": "milvus", "SCONE_MILVUS_URI": str(tmp_path / "m.db")}))

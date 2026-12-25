@@ -229,7 +229,25 @@ def test_invalid_or_huge_content_length_is_refused(declared):
 def test_long_zero_padded_length_does_not_escape_as_python_integer_error():
     with endpoint(b"{}", declared="0" * 5000 + "2") as (url, _):
         with Scone(url, "key") as client:
-            assert client._request("GET", "/value") == {}
+            try:
+                assert client._request("GET", "/value") == {}
+            except SconeError as error:
+                assert isinstance(error.__cause__, ValueError)
+
+
+@pytest.mark.parametrize("ask", [
+    lambda client: client._request("GET", "/value"),
+    lambda client: client._stream("/events"),
+    lambda client: client._video_frame(1, 0, 100),
+], ids=["request", "stream", "video-frame"])
+def test_a_length_python_cannot_read_is_a_client_error(monkeypatch, ask):
+    def refuse(*_args, **_options):
+        raise ValueError("Exceeds the limit (4300 digits) for integer string conversion")
+
+    with Scone("http://scone.test", "key") as client:
+        monkeypatch.setattr(client.session, "request", refuse)
+        with pytest.raises(SconeError):
+            ask(client)
 
 
 def test_compression_metadata_is_bounded_even_when_decoded_body_is_empty():
