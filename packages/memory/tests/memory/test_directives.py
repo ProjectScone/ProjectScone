@@ -403,6 +403,15 @@ async def test_closing_the_directive_shown_ends_every_copy_of_it(engine, monkeyp
     assert await rows(engine) == [("2024-03-17", FRENCH)]
 
 
+async def test_a_directive_closed_since_is_read_as_it_stood_before(engine, monkeypatch):
+    await merged_from_another_space(engine)
+    [older] = [fact for fact in await engine.facts("s") if fact.valid_from.startswith("2024-03-14")]
+    monkeypatch.setattr(engine, "clock", lambda: "2024-03-30T10:00:00.000Z")
+    await engine.close_fact("s", older.fact_id, "in English again")
+    assert (await standing_directives(engine, "s", at="2024-03-17T10:00:00Z")).held == 1
+    assert (await standing_directives(engine, "s")).held == 0
+
+
 @pytest.mark.parametrize("forgotten", [0, 1])
 async def test_forgetting_one_of_two_merged_turns_with_its_claims_leaves_the_other(engine, forgotten):
     turns = await merged_from_another_space(engine)

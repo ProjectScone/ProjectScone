@@ -438,8 +438,9 @@ async def _standing(engine: "MemoryEngine", space: str, alike: Sequence["Fact"],
     if not current:
         return None
     until = parse_rfc3339(when)
-    ended = max((parse_rfc3339(fact.valid_until) for fact in alike
-                 if fact.valid_until is not None and fact.superseded_by is None), default=None)
+    closes = [parse_rfc3339(fact.valid_until) for fact in alike
+              if fact.valid_until is not None and fact.superseded_by is None]
+    ended = max((close for close in closes if close <= until), default=None)
     store = affirmation_store(engine.documents)
     sayings: set[_Saying] = set()
     for fact in alike:

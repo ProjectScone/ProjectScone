@@ -263,7 +263,8 @@ with those passages. The receipt gives `directive_status`, `directive_fact_ids`,
 - Merging two spaces that hold the same directive, or restoring an archive over one, leaves
   a claim from each. The directive is shown once, and closing either claim ends it, but
   excluding one leaves the other. A directive closed in one space and last said before then
-  in the other is closed once they are merged.
+  in the other is closed once they are merged. Reopening it takes reopening every closed
+  claim of it, or saying it again.
 - Of several turns with the same sentence and the same recorded time, one may be all that is
   remembered as having said it. If that one is forgotten, or an archive brings back a
   forgotten turn, `scone-memory --space SPACE directives --apply` finds what the stored
