@@ -61,7 +61,9 @@ Retrieved candidates include retained source, kind, role and creation time;
 changes to these fields invalidate saved evidence judgments.
 
 The native controller validates the delivered source packet before and after
-the judgment. Only explicitly admitted, evicted turns may return as same-session
+the judgment. If the space was written to in between, it prepares the evidence
+again and checks that, three times at most and within half the time the turn
+has left; evidence the write did not touch keeps its judgment. Only explicitly admitted, evicted turns may return as same-session
 evidence; current-window turns cannot crowd source candidates out of retrieval.
 Corrections must be supported by source content or explicit user statements:
 storage recency alone does not decide which conflicting claim is true.

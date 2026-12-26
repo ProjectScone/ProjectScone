@@ -32,7 +32,7 @@ from ..providers.llm import ChatModel
 from .answer_requirements import AnswerRequirements, validated_requirements
 from .answer_review import AnswerReviewer, AnswerReviewLimits, ReviewedAnswer, review_answer, require_contextual_reviewer
 from .context import DEFAULT_CONTEXT_BYTES, DEFAULT_PASSAGES, ContextReceipt, MemoryContext
-from ..memory.directives import DEFAULT_BLOCK_BYTES, MAX_BLOCK_LIMIT, record_directives
+from ..memory.directives import DEFAULT_BLOCK_BYTES, MAX_BLOCK_LIMIT, read_turn_directives
 from .evidence_answer import EvidenceAnswerError, EvidenceSelector, construct_evidence_answer, _ABSTENTION
 from .events import TextDelta, ReplyCompleted, TextModel
 from .lifecycle import cancel_once, settle
@@ -40,8 +40,8 @@ from .timing import TurnTiming
 
 #: Seconds a turn's timing may take to record before the turn goes on without it.
 NOTE_TIMEOUT = 2.0
-from .review_evidence import prepare_review_evidence
-from .grounding import AnswerGrounder, GROUNDED_INSTRUCTIONS, check_answer
+from .review_evidence import EvidenceChanged, prepare_review_evidence
+from .grounding import CHECK_ATTEMPTS, CHECK_UNAVAILABLE, GROUNDED_INSTRUCTIONS, AnswerGrounder, GroundingJudgment, check_answer
 from .tool_answer import tool_context_receipt, review_tool_answer
 
 _OWNER = ContextVar("scone_text_owner", default=None)
@@ -581,7 +581,9 @@ class TextConversation:
                                    self._summary.bytes)
                 messages = await self._fold(messages, list(gone), list(evicted), pending)
                 user_id = await self._record(turn_id, "user", messages[-1]["content"])
-                directives = await self._read_directives(user_id) if self._standing_directives else None
+                directives = (await read_turn_directives(self._memory, self._space, user_id, session_id=self._session_id,
+                                                         timeout_s=self._directive_timeout)
+                              if self._standing_directives else None)
                 text, receipt, answer_review, evidence_answer = await self._execute(
                     messages, seen if on_text is not None else None, budget.when(), timing=timing,
                     admitted=frozenset(self._evicted_turns | set(evicted)))
@@ -632,25 +634,6 @@ class TextConversation:
         finally:
             _OWNER.reset(token)
 
-    async def _read_directives(self, episode_id: int) -> dict[str, object]:
-        """Record the directives in the person's turn just stored, before the
-        turn's context is prepared, so the block shows them from this turn on.
-        A turn whose message cannot be read still runs; the receipt says so,
-        without the error's text."""
-        try:
-            async with asyncio.timeout(self._directive_timeout):
-                outcome = await record_directives(self._memory, self._space, episode_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            logging.getLogger(__name__).warning("directives.failed", extra={
-                "event": "directives.failed", "session_id": self._session_id, "episode_id": episode_id,
-                "exception_type": type(error).__name__})
-            return {"status": "timeout" if isinstance(error, TimeoutError) else "failed"}
-        return {"status": "read" if outcome.read else "not_read", "added": outcome.added,
-                "restated": outcome.restated, "cut": outcome.cut, "clipped": outcome.clipped,
-                "text_cut": outcome.text_cut}
-
     async def _note_turn(self, turn_id, timing):
         # The turn is done; its timing is evidence about it, and a log that
         # cannot take the evidence, or takes too long, must not undo the
@@ -667,6 +650,40 @@ class TextConversation:
                 "event": "turn_timing.failed", "session_id": self._session_id, "turn_id": turn_id,
                 "exception_type": type(error).__name__})
 
+    async def _checked_context(self, messages, admitted, evicted, timing, deadline):
+        """The turn's request and receipt, and the fixed reply when the
+        answer check withholds the model. A write elsewhere in the space
+        moves the ground under a check, so the evidence is prepared again and
+        that is checked, a few times at most and in no more than half the
+        time the turn has left: the rest is for the answer."""
+        judged: dict[str | None, GroundingJudgment] = {}
+
+        async def attempt():
+            request, receipt = await self._context.prepare(messages, **admitted)
+            if timing is not None:
+                timing.mark("context")
+            if self._closed or asyncio.current_task().cancelling():
+                raise asyncio.CancelledError()
+            if self._answer_grounder is None:
+                return request, receipt, None, False
+            try:
+                return request, receipt, await check_answer(self._answer_grounder, self._memory, self._space,
+                    self._scope, self._session_id, messages, request, receipt, admit_turn_ids=evicted, judged=judged), False
+            except EvidenceChanged:
+                return request, receipt, CHECK_UNAVAILABLE, True
+
+        request, receipt, withheld, changed = await attempt()
+        until = None if deadline is None else (asyncio.get_running_loop().time() + deadline) / 2
+        try:
+            async with asyncio.timeout_at(until):
+                for _ in range(CHECK_ATTEMPTS - 1):
+                    if not changed:
+                        break
+                    request, receipt, withheld, changed = await attempt()
+        except TimeoutError:
+            pass
+        return request, receipt, withheld
+
     async def _execute(self, messages, on_text, deadline=None, timing=None, admitted=None):
         if self._tool_factory is not None:
             return await self._execute_tools(messages, on_text, deadline)
@@ -676,14 +693,8 @@ class TextConversation:
         # by it, which it may recall though the conversation has not committed.
         evicted = self._evicted_turns if admitted is None else admitted
         admitted = {'admit_turn_ids': frozenset(evicted)} if evicted else {}
-        request, receipt = await self._context.prepare(messages, **admitted)
-        if timing is not None:
-            timing.mark("context")
-        if self._closed or asyncio.current_task().cancelling():
-            raise asyncio.CancelledError()
+        request, receipt, withheld = await self._checked_context(messages, admitted, frozenset(evicted), timing, deadline)
         if self._answer_grounder is not None:
-            withheld = await check_answer(self._answer_grounder, self._memory, self._space,
-                self._scope, self._session_id, messages, request, receipt, admit_turn_ids=frozenset(evicted))
             if withheld is not None:
                 await self._emit_final(messages, withheld, on_text)
                 return withheld, receipt, None, None

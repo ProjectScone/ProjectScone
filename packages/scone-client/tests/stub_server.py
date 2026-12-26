@@ -7,11 +7,21 @@ received so assertions can inspect headers, query strings, and bodies.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
+
+
+class QuietServer(ThreadingHTTPServer):
+    """Says nothing when a client hangs up. The default prints a traceback from
+    a daemon thread, which aborts the interpreter when it is shutting down."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 class RecordedRequest:
@@ -161,7 +171,7 @@ class StubScone:
             def do_DELETE(self) -> None:
                 self._handle("DELETE")
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server = QuietServer(("127.0.0.1", 0), Handler)
         # serve_forever polls at 0.5s by default, which would put half a
         # second of teardown on every test that uses the stub.
         self._thread = threading.Thread(

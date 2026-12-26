@@ -85,7 +85,8 @@
     SCONE_CHAT_URL, SCONE_CHAT_MODEL   OpenAI-compatible chat model for consolidation; unset = no distiller
                                        (also the listwise reranker's model; setting it for that starts the distiller)
     SCONE_CHAT_API_KEY                 optional bearer
-    SCONE_CHAT_THINK   true | false    for Ollama reasoning models; unset leaves the field out
+    SCONE_CHAT_THINK   1 | 0           for reasoning models: 0 asks for no reasoning, 1 for medium; unset leaves
+                                       the field out
     SCONE_CHAT_TIMEOUT                 seconds one chat call may take (default 180)
     SCONE_DISTILL_INTERVAL_S           seconds between consolidation passes (default 30)
     SCONE_DISTILL_BATCH                episodes per pass per space (default 20)
@@ -114,7 +115,8 @@
     SCONE_CONVERSATIONS_DIRECTIVES (0)   1 reads each of the person's turns for standing instructions and
                                    preferences ("always cite sources") and shows those that hold before
                                    every later turn in the space. A conversation with a recall scope does
-                                   neither. The five need the conversations journal; tool mode refuses
+                                   neither. The five need the conversations journal or, for the
+                                   OpenAI-compatible route, a chat model; tool mode refuses
                                    them, adaptive retrieval refuses the two that add turns, and voice
                                    does not take them
     SCONE_FOLLOWUP_QUERIES off | carry | rewrite   served text conversations also search a follow-up turn
@@ -662,7 +664,8 @@ class Settings:
             chat_url=env.get("SCONE_CHAT_URL"),
             chat_model=env.get("SCONE_CHAT_MODEL"),
             chat_api_key=env.get("SCONE_CHAT_API_KEY"),
-            chat_think={"true": True, "false": False}.get((env.get("SCONE_CHAT_THINK") or "").lower()),
+            chat_think=(parse_flag("SCONE_CHAT_THINK", env.get("SCONE_CHAT_THINK"))
+                        if (env.get("SCONE_CHAT_THINK") or "").strip() else None),
             chat_timeout=parse_seconds("SCONE_CHAT_TIMEOUT", env.get("SCONE_CHAT_TIMEOUT"), 180.0),
             chat_first_text_timeout=(parse_seconds('SCONE_CHAT_FIRST_TEXT_TIMEOUT',
                 env.get('SCONE_CHAT_FIRST_TEXT_TIMEOUT'), 5.0) if env.get('SCONE_CHAT_FIRST_TEXT_TIMEOUT') else None),

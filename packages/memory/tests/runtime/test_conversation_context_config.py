@@ -97,6 +97,26 @@ def test_a_setting_without_served_conversations_is_refused(name):
         Settings.from_env({name: ALL[name]})
 
 
+@pytest.mark.parametrize("name, option", list(zip(ALL, OPTIONS)), ids=list(OPTIONS))
+def test_a_setting_is_taken_for_the_openai_compatible_route_alone(name, option):
+    model = {"SCONE_CHAT_URL": "https://models.test/v1", "SCONE_CHAT_MODEL": "reader"}
+    assert build_context_options(Settings.from_env({**model, name: ALL[name]})) == {option: OPTIONS[option]}
+    for missing in model:
+        with pytest.raises(InvalidInput, match="SCONE_CONVERSATIONS_JOURNAL"):
+            Settings.from_env({name: ALL[name], **{key: value for key, value in model.items() if key != missing}})
+
+
+@pytest.mark.parametrize("raw, think", [("0", False), ("off", False), ("False", False), ("1", True), ("yes", True),
+                                        ("true", True), ("", None), ("  ", None), (None, None)])
+def test_the_thinking_setting_is_read_like_every_other_switch(raw, think):
+    assert Settings.from_env({} if raw is None else {"SCONE_CHAT_THINK": raw}).chat_think is think
+
+
+def test_a_thinking_setting_that_is_neither_is_refused_by_name():
+    with pytest.raises(InvalidInput, match="SCONE_CHAT_THINK"):
+        Settings.from_env({"SCONE_CHAT_THINK": "low"})
+
+
 @pytest.mark.parametrize("name", list(ALL))
 def test_tool_mode_chooses_what_it_reads(tmp_path, name):
     tools = environment(tmp_path, SCONE_CONVERSATIONS_TOOL_MODE="native",

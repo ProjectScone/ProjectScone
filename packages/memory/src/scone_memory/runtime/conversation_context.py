@@ -1,5 +1,5 @@
-"""What a served text conversation shows its model each turn: ranked passages, block bytes, the turns added to them,
-the person's standing directives and the days their relative dates meant."""
+"""What a served text conversation, and the OpenAI-compatible route, show their model each turn: ranked passages, block
+bytes, the turns added to them, the person's standing directives and the days their relative dates meant."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -47,8 +47,9 @@ def validate_context_settings(settings: Settings) -> None:
             raise InvalidInput(f"{zone}: {error}") from None
     if not _changed(settings):
         return
-    if not settings.conversations_journal:
-        raise InvalidInput(f"{', '.join(CONTEXT_VARIABLES)} require SCONE_CONVERSATIONS_JOURNAL")
+    if not settings.conversations_journal and not (settings.chat_url and settings.chat_model):
+        raise InvalidInput(f"{', '.join(CONTEXT_VARIABLES)} require SCONE_CONVERSATIONS_JOURNAL, or SCONE_CHAT_URL "
+                           "and SCONE_CHAT_MODEL for the OpenAI-compatible route")
     if settings.conversations_tool_mode != "off":
         raise InvalidInput(f"{', '.join(CONTEXT_VARIABLES)} are for ordinary search; tool mode chooses what it reads")
     if settings.adaptive_retrieval and (settings.conversations_session_turns or settings.conversations_person_turns):
@@ -62,3 +63,7 @@ def validate_context_settings(settings: Settings) -> None:
 def build_context_options(settings: Settings) -> dict[str, object]:
     validate_context_settings(settings)
     return _changed(settings)
+
+
+def build_openai_chat_options(settings: Settings) -> dict[str, object]:
+    return {**build_context_options(settings), "recall_timeout": settings.conversations_recall_timeout}

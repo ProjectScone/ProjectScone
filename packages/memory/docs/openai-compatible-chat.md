@@ -29,14 +29,15 @@ that can set a base URL and a bearer key, is the client.
 ## What happens to a request
 
 `POST /v1/openai/chat/completions` reads `model`, `messages` and, optionally,
-`stream` (false only), `temperature`, `max_tokens`, `max_completion_tokens`,
+`stream`, `stream_options`, `temperature`, `max_tokens`, `max_completion_tokens`,
 `top_p`, `stop`, `presence_penalty`, `frequency_penalty`, `seed` and `user`.
 
 1. **Recall.** The latest message must be a nonblank user message. It is the
    query, prepared exactly as a native text conversation prepares its turns
    (see [memory preparation](text-conversations.md#memory-preparation)): a
    greeting is not searched, a message over 1,000 characters is searched through
-   a bounded formulation, at most 5 passages and 8,000 bytes are kept, a passage
+   a bounded formulation, at most 5 passages and 8,000 bytes are kept (see
+   [Settings](#settings)), a passage
    that does not fit is left out whole, and turns of the same session that the
    request resends are not recalled (the client already holds them). Turns of
    the session the request does not resend are recalled like any other memory;
@@ -76,6 +77,40 @@ Nothing recalled is not an error: the request is still forwarded, with
 `scone.recall.status` saying `empty` (nothing matched or fitted), `skipped`
 (a greeting) or `failed` (recall raised; `error_type` names it).
 
+## Settings
+
+The route takes the settings a served text conversation takes, from the same
+variables (see [memory preparation](text-conversations.md#memory-preparation)).
+On `scone serve` they need `SCONE_CONVERSATIONS_JOURNAL` or, for this route
+alone, `SCONE_CHAT_URL` and `SCONE_CHAT_MODEL`. A host that builds the app itself
+passes `create_app(..., openai_chat_options={"recall_limit": 12})`.
+
+| Setting | Option | Here |
+|---|---|---|
+| `SCONE_CONVERSATIONS_PASSAGES`, `SCONE_CONVERSATIONS_CONTEXT_BYTES` | `recall_limit`, `max_context_bytes` | the passages and bytes recalled, 5 and 8,000 unless set |
+| `SCONE_CONVERSATIONS_SESSION_TURNS`, `SCONE_CONVERSATIONS_PERSON_TURNS` | `session_turns`, `person_turns` | turns added beside the found ones, and the person's own turns searched for themselves |
+| `SCONE_CONVERSATIONS_TIME_ZONE` | `date_notes` | dates "yesterday" and the like in recalled messages |
+| `SCONE_CONVERSATIONS_DIRECTIVES` | `standing_directives` | reads each kept user message for standing instructions, and shows them on every later request in the space |
+| `SCONE_CONVERSATIONS_RECALL_TIMEOUT` | `recall_timeout` | seconds the search may take, 2 unless set; allow for a remote embedder, because a search that runs out leaves the request without memory. The searches that session and person turns add get at most one second each and use the question's vector from the first. Looking up a named session's own turns is not bounded by it |
+
+`X-Scone-Time-Zone` names the zone one request was sent from, an IANA name or an
+offset like `+02:00`, over the server's. A name this host does not know is passed
+over; a malformed one is refused.
+
+Directives reach the model at the top of the user prompt, between boundaries of
+their own, and not in the system prompt: they are the person's words and carry no
+more than the person's standing. They are read after the reply, once the message is
+kept, so they hold from the next request on. They belong to the space, as every
+memory here does. Leave the setting off where one key serves several people, or where
+the application writes instructions of its own into the user message: "always answer
+in JSON" in such a template would be kept as the person's wish, and so would one in a
+document the person pasted. A directive the block did not show, or a turn that
+states one, can still be recalled into the system prompt as background, like anything
+else that was said.
+
+Adaptive retrieval, answer grounding, follow-up queries and tool mode do not apply to
+this route.
+
 ## What comes back
 
 The chat-completions shape (`id`, `object`, `created`, `model`, `choices`)
@@ -88,9 +123,10 @@ with these differences, each deliberate:
 | `usage` | absent; nothing counted tokens |
 | `scone.requested_model` | the `model` the request named |
 | `scone.not_forwarded` | every request field the model did not receive: `model` and any sampling field sent |
-| `scone.recall` | `status`, `items` (`episode_id`, `chunk_id`, `source`, `created_at`), `claim_ids`, `omitted_count` (candidates recall found that did not reach the block, by the limit, the byte budget or the same-session rule), `limit`, `max_context_bytes`, `low_confidence`, `degraded`, `error_type`, `session_turns` (see [Sessions](#sessions)), and `query_formulation` when a long message was reformulated |
+| `scone.recall` | `status`, `items` (`episode_id`, `chunk_id`, `source`, `created_at`), `claim_ids`, `omitted_count` (candidates recall found that did not reach the block, by the limit, the byte budget or the same-session rule), `limit`, `max_context_bytes`, `low_confidence`, `degraded`, `error_type`, `session_turns` (see [Sessions](#sessions)), and, when they apply, `query_formulation` (a long message was reformulated), `past_search`, `person_turns`, `turns_beside` (what `SCONE_CONVERSATIONS_SESSION_TURNS` added) and `date_notes` (the zone used) |
 | `scone.injected` | `null` when nothing was injected; otherwise `role` (`system`), `boundary`, `bytes` and `sha256` of the wrapped block exactly as the model received it |
 | `scone.capture` | `status` (`captured`, `partial` when the user message was kept and the reply was not, or `failed` when the user message was not kept), `episode_ids` of what was kept, `error_type` of the first failed write, and `user` and `assistant`, each with `status` (`captured`, `failed`, `blank` for a reply with no text, or `not_attempted` for a reply whose user message failed), `episode_id` and `error_type` |
+| `scone.directives` | present when directives are on: `shown` (`status`, `fact_ids`, `bytes`, `omitted_count`) for this request, and `read`, what reading its message found, or `status` `not_kept`, `failed` or `timeout` |
 | `scone.session` | the session name: the header's value, or the name drawn for a request without one |
 | `scone.session_id`, `scone.turn_id` | the stored identity the turn was kept under (`openai:` and the name), and this turn |
 
@@ -103,6 +139,41 @@ A reply is returned even when keeping it failed: the model has already
 answered, so `scone.capture` says which message was not kept and
 `error_type` says why. If the key's access is withdrawn while the model
 answers, the request is a 401 and nothing is kept.
+
+## Streaming
+
+With `stream: true` the reply comes as server-sent `chat.completion.chunk` events
+while the model writes it: one with the `assistant` role, one per piece of text, a
+last one with `finish_reason` `stop`, then `data: [DONE]`. The last chunk carries the
+`scone` record described above, so a client reads it from there:
+
+```python
+for chunk in client.chat.completions.create(model="gpt-4o", messages=messages, stream=True):
+    print(chunk.choices[0].delta.content or "", end="")
+print(chunk.model_extra["scone"]["capture"]["status"])
+```
+
+- **Headers** are sent with the first text, so they say what was recalled but not what
+  was kept: `X-Scone-Capture-Status` is absent, and `scone.capture` says it.
+- **The turn is kept before the last chunk**, once the model has finished. A client
+  that leaves after that point does not undo it. One that leaves before then, even
+  before any text, stops the model, and neither the question nor the part of the reply
+  it saw is kept.
+- **A model that fails before any text** is a 502, as without `stream`. One that
+  breaks off later ends the stream with `data: {"error": {"message": ..., "type":
+  "server_error"}}` and no `[DONE]`, which OpenAI SDKs raise as an `APIError`; nothing
+  is kept. A reply the provider cut short, at a length limit or by a content filter,
+  counts as broken off. Without `stream` the route is not told, and returns and keeps
+  what came.
+- **The key is checked before each piece.** If its access is withdrawn, no more text is
+  sent, the stream ends with an `authentication_error`, and nothing is kept.
+- `stream_options` is accepted and named in `scone.not_forwarded`: nothing counted
+  tokens, so there is no usage chunk.
+- A client that takes more than 30 seconds to read one event loses the rest of the
+  reply: the model is stopped, nothing is kept, and the stream ends without `[DONE]`.
+
+A host's own model streams when it has `stream(system, user)`, an async generator of
+text; one with only `complete` answers in one piece.
 
 ## Sessions
 
@@ -139,11 +210,10 @@ not the 400 OpenAI's own service returns; OpenAI SDKs raise it as an
 
 | Refused | Status |
 |---|---|
-| `stream: true` — streaming is not supported in this version | 422 |
 | no messages, or a conversation that does not end with a nonblank user message | 422 |
 | a body over 256,000 bytes, declared or streamed, before it is parsed | 422 |
 | a message over 32,000 bytes of text, or more than 200 messages | 422 |
-| a role other than `system`, `developer`, `user` or `assistant`; content that is not text (images, audio); any field not listed above (`tools`, `n`, `base_url`, `api_key`, …); malformed JSON; a malformed `X-Scone-Session` | 422 |
+| a role other than `system`, `developer`, `user` or `assistant`; content that is not text (images, audio); any field not listed above (`tools`, `n`, `base_url`, `api_key`, …); malformed JSON; a malformed `X-Scone-Session` or `X-Scone-Time-Zone` | 422 |
 | no model configured (`SCONE_CHAT_URL` and `SCONE_CHAT_MODEL`) | 422 |
 | a key with the `read` role: the route writes | 403 |
 | the configured model failed or was unreachable; nothing is kept, and the body says only that the model did not return a reply (the provider's own message can carry its account details, so it stays in the server) | 502 |
