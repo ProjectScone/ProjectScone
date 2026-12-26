@@ -218,16 +218,20 @@ async def test_window_expansion_caps_total_sources_without_losing_twenty_anchors
 async def test_revision_change_between_windows_and_graph_discards_snapshot(engine, monkeypatch):
     import scone_memory.realtime.context as module
     await recalled(engine, monkeypatch)
-    original = module.passage_windows
+    original, read = module.passage_windows, []
 
-    async def mutate_after_read(*args, **kwargs):
-        result = await original(*args, **kwargs)
-        await engine.remember('alpha', 'Another record was added concurrently.')
-        return result
+    async def windows_as_first_read(*args, **kwargs):
+        if not read:
+            read.append(await original(*args, **kwargs))
+        return read[0]
 
-    monkeypatch.setattr(module, 'passage_windows', mutate_after_read)
-    _, receipt = await MemoryContext(engine, 'alpha', 'current', neighbor_chunks=1).prepare(
-        [{'role':'user', 'content':'calibration records'}])
+    monkeypatch.setattr(module, 'passage_windows', windows_as_first_read)
+    context = MemoryContext(engine, 'alpha', 'current', neighbor_chunks=1)
+    messages = [{'role':'user', 'content':'calibration records'}]
+    _, unchanged = await context.prepare(messages)
+    assert len(unchanged['references']) == 3 and 'evidence_graph_stale' not in unchanged
+    await engine.remember('alpha', 'Another record was added concurrently.')
+    _, receipt = await context.prepare(messages)
     assert receipt['references'] == [] and receipt['evidence_graph_stale'] is True
 
 
